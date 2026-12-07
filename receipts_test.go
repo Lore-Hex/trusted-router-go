@@ -360,7 +360,7 @@ func TestReceiptIssuerIsNeverUsedToFetchVerificationMaterial(t *testing.T) {
 	}
 	commitment := sha256.Sum256(append([]byte(receiptKeyCommitmentDomain), publicKey...))
 	document := fixture.mint(t, fixture.claims(map[string]any{
-		"eat_nonce":       []string{hex.EncodeToString(commitment[:])},
+		"eat_nonce":       realisticReceiptKeyEatNonce(hex.EncodeToString(commitment[:])),
 		"tls_cert_sha256": nil,
 	}))
 	claims := baseReceiptClaims("body", []byte("response"))
@@ -580,7 +580,7 @@ func TestReceiptStreamingFramingFailures(t *testing.T) {
 	}
 }
 
-func TestReceiptGCPAttestationUsesKeyCommitmentSetMember(t *testing.T) {
+func TestReceiptGCPAttestationPassesKeyCommitment(t *testing.T) {
 	claims := baseReceiptClaims("body", []byte("response"))
 	delete(claims, "att_sha256")
 	signed := signTestReceipt(t, claims, true, nil, nil)
@@ -589,12 +589,12 @@ func TestReceiptGCPAttestationUsesKeyCommitmentSetMember(t *testing.T) {
 	receiptPolicyFromTrustRelease = func(context.Context, PolicyFromTrustReleaseOptions) (AttestationPolicy, error) {
 		return AttestationPolicy{ExpectedImageDigest: "sha256:test"}, nil
 	}
-	var seenNonce string
+	var seenCommitment string
 	receiptVerifyReceiptKeyAttestation = func(_ context.Context, document []byte, opts VerifyReceiptKeyAttestationOptions) error {
 		if string(document) != "fake.jwt.token" {
 			t.Fatalf("attestation document = %q", document)
 		}
-		seenNonce = opts.KeyCommitmentHex
+		seenCommitment = opts.KeyCommitmentHex
 		return nil
 	}
 	t.Cleanup(func() {
@@ -605,29 +605,41 @@ func TestReceiptGCPAttestationUsesKeyCommitmentSetMember(t *testing.T) {
 	verified, err := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{Now: &now, RequireBindings: boolPointer(false)})
 	requireNoReceiptError(t, err)
 	commitment := sha256.Sum256(append([]byte(receiptKeyCommitmentDomain), signed.publicKey...))
-	if seenNonce != hex.EncodeToString(commitment[:]) {
-		t.Fatalf("nonce member = %q, want %q", seenNonce, hex.EncodeToString(commitment[:]))
+	if seenCommitment != hex.EncodeToString(commitment[:]) {
+		t.Fatalf("key commitment = %q, want %q", seenCommitment, hex.EncodeToString(commitment[:]))
 	}
 	if verified.AttestationStatus != ReceiptAttestationVerified {
 		t.Fatalf("attestation status = %q", verified.AttestationStatus)
 	}
 }
 
-func TestReceiptKeyBindingAcceptsNonceMembershipWithoutLiveChannel(t *testing.T) {
-	for _, commitmentPosition := range []int{0, 2} {
-		t.Run(fmt.Sprintf("position_%d", commitmentPosition), func(t *testing.T) {
+func TestReceiptKeyBindingRequiresLabelledEatNonceWithoutLiveChannel(t *testing.T) {
+	cases := []struct {
+		name      string
+		buildList func(commitmentHex string) []string
+	}{
+		{
+			name:      "realistic_last",
+			buildList: realisticReceiptKeyEatNonce,
+		},
+		{
+			name: "labelled_first",
+			buildList: func(commitmentHex string) []string {
+				return []string{"rkv1" + commitmentHex, strings.Repeat("a", 64), strings.Repeat("b", 64), commitmentHex}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			fixture := newAttestationFixture(t)
 			claims := baseReceiptClaims("body", []byte("response"))
 			delete(claims, "att_sha256")
 			signed := signTestReceipt(t, claims, true, nil, nil)
 			commitment := sha256.Sum256(append([]byte(receiptKeyCommitmentDomain), signed.publicKey...))
 			commitmentHex := hex.EncodeToString(commitment[:])
-			nonces := []string{strings.Repeat("a", 64), strings.Repeat("b", 64)}
-			nonces = append(nonces, "")
-			copy(nonces[commitmentPosition+1:], nonces[commitmentPosition:])
-			nonces[commitmentPosition] = commitmentHex
 			attestationClaims := fixture.claims(map[string]any{
-				"eat_nonce":       nonces,
+				"eat_nonce":       tc.buildList(commitmentHex),
 				"tls_cert_sha256": nil,
 			})
 
@@ -669,7 +681,7 @@ func TestReceiptKeyBindingRejectsWrongCommitment(t *testing.T) {
 	delete(claims, "att_sha256")
 	signed := signTestReceipt(t, claims, true, nil, nil)
 	attestationClaims := fixture.claims(map[string]any{
-		"eat_nonce":       []string{strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)},
+		"eat_nonce":       realisticReceiptKeyEatNonce(strings.Repeat("c", 64)),
 		"tls_cert_sha256": nil,
 	})
 
@@ -689,9 +701,111 @@ func TestReceiptKeyBindingRejectsWrongCommitment(t *testing.T) {
 
 	now := float64(receiptTestNow)
 	_, err := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{Now: &now, RequireBindings: boolPointer(false)})
-	if !receiptErrorIs[*ReceiptAttestationError](err) || !strings.Contains(err.Error(), "not present in JWT nonces") {
-		t.Fatalf("got %T (%v), want nonce-membership ReceiptAttestationError", err, err)
+	if !receiptErrorIs[*ReceiptAttestationError](err) || !strings.Contains(err.Error(), "labelled receipt-key entry not present in JWT eat_nonce") {
+		t.Fatalf("got %T (%v), want labelled-entry ReceiptAttestationError", err, err)
 	}
+}
+
+func TestVerifyReceiptRequiresLabelledReceiptKeyAttestation(t *testing.T) {
+	fixture := newAttestationFixture(t)
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	// The commitment is spelled out as it is on the wire, not taken from the
+	// constant under test: SHA-256 over the domain text, one zero byte and
+	// the raw public key.
+	commitment := sha256.Sum256(append([]byte("inference-receipt-key-v1\x00"), publicKey...))
+	commitmentHex := hex.EncodeToString(commitment[:])
+
+	labelledDoc := fixture.mint(t, fixture.claims(map[string]any{
+		"eat_nonce":       realisticReceiptKeyEatNonce(commitmentHex),
+		"tls_cert_sha256": nil,
+	}))
+	bareOnlyDoc := fixture.mint(t, fixture.claims(map[string]any{
+		"eat_nonce":       []string{strings.Repeat("a", 64), strings.Repeat("b", 64), commitmentHex},
+		"tls_cert_sha256": nil,
+	}))
+
+	oldPolicy := receiptPolicyFromTrustRelease
+	oldVerify := receiptVerifyReceiptKeyAttestation
+	receiptPolicyFromTrustRelease = func(context.Context, PolicyFromTrustReleaseOptions) (AttestationPolicy, error) {
+		return fixture.policy, nil
+	}
+	receiptVerifyReceiptKeyAttestation = func(ctx context.Context, document []byte, opts VerifyReceiptKeyAttestationOptions) error {
+		opts.JWKS = fixture.jwks
+		return VerifyReceiptKeyAttestation(ctx, document, opts)
+	}
+	t.Cleanup(func() {
+		receiptPolicyFromTrustRelease = oldPolicy
+		receiptVerifyReceiptKeyAttestation = oldVerify
+	})
+
+	now := float64(receiptTestNow)
+
+	t.Run("flattened_labelled_entry_verifies", func(t *testing.T) {
+		claims := baseReceiptClaims("body", []byte("response"))
+		delete(claims, "att_sha256")
+		signed := signTestReceiptWithKey(t, claims, true, map[string]any{"att": string(labelledDoc)}, privateKey, nil)
+		verified, verifyErr := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{
+			RequestBody:  []byte("request"),
+			ResponseBody: []byte("response"),
+			Now:          &now,
+		})
+		requireNoReceiptError(t, verifyErr)
+		if verified.AttestationStatus != ReceiptAttestationVerified {
+			t.Fatalf("attestation status = %q, want %q", verified.AttestationStatus, ReceiptAttestationVerified)
+		}
+	})
+
+	t.Run("flattened_bare_hex_only_rejected", func(t *testing.T) {
+		claims := baseReceiptClaims("body", []byte("response"))
+		delete(claims, "att_sha256")
+		signed := signTestReceiptWithKey(t, claims, true, map[string]any{"att": string(bareOnlyDoc)}, privateKey, nil)
+		_, verifyErr := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{
+			RequestBody:  []byte("request"),
+			ResponseBody: []byte("response"),
+			Now:          &now,
+		})
+		var attErr *AttestationVerificationError
+		if !receiptErrorIs[*ReceiptAttestationError](verifyErr) || !errors.As(verifyErr, &attErr) ||
+			!strings.Contains(verifyErr.Error(), "labelled receipt-key entry not present in JWT eat_nonce") {
+			t.Fatalf("got %T (%v), want ReceiptAttestationError wrapping labelled-entry message", verifyErr, verifyErr)
+		}
+	})
+
+	t.Run("compact_labelled_entry_verifies", func(t *testing.T) {
+		claims := baseReceiptClaims("body", []byte("response"))
+		claims["att_sha256"] = testDigest(labelledDoc)
+		signed := signTestReceiptWithKey(t, claims, false, nil, privateKey, nil)
+		verified, verifyErr := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{
+			RequestBody:  []byte("request"),
+			ResponseBody: []byte("response"),
+			Attestation:  labelledDoc,
+			Now:          &now,
+		})
+		requireNoReceiptError(t, verifyErr)
+		if verified.AttestationStatus != ReceiptAttestationVerified {
+			t.Fatalf("attestation status = %q, want %q", verified.AttestationStatus, ReceiptAttestationVerified)
+		}
+	})
+
+	t.Run("compact_bare_hex_only_rejected", func(t *testing.T) {
+		claims := baseReceiptClaims("body", []byte("response"))
+		claims["att_sha256"] = testDigest(bareOnlyDoc)
+		signed := signTestReceiptWithKey(t, claims, false, nil, privateKey, nil)
+		_, verifyErr := VerifyReceipt(signed.receipt, receiptTestIssuer, VerifyReceiptOptions{
+			RequestBody:  []byte("request"),
+			ResponseBody: []byte("response"),
+			Attestation:  bareOnlyDoc,
+			Now:          &now,
+		})
+		var attErr *AttestationVerificationError
+		if !receiptErrorIs[*ReceiptAttestationError](verifyErr) || !errors.As(verifyErr, &attErr) ||
+			!strings.Contains(verifyErr.Error(), "labelled receipt-key entry not present in JWT eat_nonce") {
+			t.Fatalf("got %T (%v), want ReceiptAttestationError wrapping labelled-entry message", verifyErr, verifyErr)
+		}
+	})
 }
 
 func TestCompactReceiptVerifiesSuppliedPinnedAttestation(t *testing.T) {

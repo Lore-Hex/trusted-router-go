@@ -145,5 +145,47 @@
     "before": "headers.Set(key, layer[key])",
     "after": "headers[key] = []string{layer[key]}",
     "test": "TestHeaderMergeCaseInsensitive"
+  },
+  {
+    "name": "receipt-key-bare-hex-fallback",
+    "file": "attestation.go",
+    "before": "if !ok || !containsSafeString(receiptNonces, expected) {",
+    "after": "if !ok || (!containsSafeString(receiptNonces, expected) && !containsSafeString(receiptNonces, nonceHex)) {",
+    "test": "TestVerifyReceiptKeyAttestationLabelledEatNonceRejected"
+  },
+  {
+    "name": "receipt-key-case-folded-comparison",
+    "file": "attestation.go",
+    "before": "expected := receiptKeyNonceLabel + nonceHex\n\t\tif !ok || !containsSafeString(receiptNonces, expected) {",
+    "after": "expected := receiptKeyNonceLabel + nonceHex\n\t\tmatched := false\n\t\tfor _, value := range receiptNonces {\n\t\t\tif safeEq(strings.ToLower(value), strings.ToLower(expected)) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !ok || !matched {",
+    "test": "TestVerifyReceiptKeyAttestationLabelledEatNonceRejected"
+  },
+  {
+    "name": "receipt-key-lone-string-eat-nonce",
+    "file": "attestation.go",
+    "before": "func receiptKeyNonceList(value any) ([]string, bool) {\n\tswitch v := value.(type) {\n\tcase []string:",
+    "after": "func receiptKeyNonceList(value any) ([]string, bool) {\n\tswitch v := value.(type) {\n\tcase string:\n\t\treturn []string{v}, true\n\tcase []string:",
+    "test": "TestVerifyReceiptKeyAttestationLabelledEatNonceRejected"
+  },
+  {
+    "name": "receipt-key-substring-matching",
+    "file": "attestation.go",
+    "before": "if !ok || !containsSafeString(receiptNonces, expected) {",
+    "after": "matched := false\n\t\tfor _, value := range receiptNonces {\n\t\t\tif strings.Contains(value, expected) {\n\t\t\t\tmatched = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !ok || !matched {",
+    "test": "TestVerifyReceiptKeyAttestationLabelledEatNonceRejected"
+  },
+  {
+    "name": "receipt-key-commitment-format-check",
+    "file": "attestation.go",
+    "before": "if !isLowercaseHex64(nonceHex) {\n\t\t\treturn nil, attestationErr(\"receipt-key commitment must be 64 lowercase hex characters\", nil)\n\t\t}",
+    "after": "",
+    "test": "TestVerifyReceiptKeyAttestationRejectsMalformedCommitment"
+  },
+  {
+    "name": "receipt-key-flatten-nested-array",
+    "file": "attestation.go",
+    "before": "case []any:\n\t\tout := make([]string, 0, len(v))\n\t\tfor _, item := range v {\n\t\t\tif s, ok := item.(string); ok {\n\t\t\t\tout = append(out, s)\n\t\t\t}\n\t\t}\n\t\treturn out, true",
+    "after": "case []any:\n\t\tout := make([]string, 0, len(v))\n\t\tfor _, item := range v {\n\t\t\tif s, ok := item.(string); ok {\n\t\t\t\tout = append(out, s)\n\t\t\t} else if nested, ok := receiptKeyNonceList(item); ok {\n\t\t\t\tout = append(out, nested...)\n\t\t\t}\n\t\t}\n\t\treturn out, true",
+    "test": "TestVerifyReceiptKeyAttestationLabelledEatNonceRejected"
   }
 ]
