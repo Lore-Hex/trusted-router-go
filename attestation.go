@@ -31,6 +31,14 @@ const ExporterLength = 32
 
 const defaultAttestationAudience = "quill-cloud"
 
+// receiptKeyNonceLabel prefixes the receipt-key commitment entry in a GCP
+// Confidential Space token's eat_nonce claim. It separates receipt-key
+// attestations from live-attestation challenge tokens issued for the same
+// audience. A caller's challenge cannot produce an entry with this prefix
+// because the gateway always encodes caller-supplied challenge bytes as
+// lowercase hexadecimal, which never contains the letters r, k, or v.
+const receiptKeyNonceLabel = "rkv1"
+
 type attestationBindingMode uint8
 
 const (
@@ -308,7 +316,9 @@ type VerifyReceiptKeyAttestationOptions struct {
 	// Policy is the attestation policy to enforce.
 	Policy AttestationPolicy
 	// KeyCommitmentHex is sha256("inference-receipt-key-v1" || 0x00 || raw_pubkey),
-	// encoded as lowercase hexadecimal. It may occur anywhere in eat_nonce.
+	// encoded as exactly 64 lowercase hexadecimal characters. The token's
+	// top-level eat_nonce JSON array must contain a direct string entry equal to
+	// "rkv1" + KeyCommitmentHex.
 	KeyCommitmentHex string
 	// JWKS is a pre-fetched JWKS. Nil fetches JWKSURL.
 	JWKS map[string]any
@@ -384,8 +394,10 @@ func VerifyGatewayAttestation(ctx context.Context, document []byte, opts VerifyG
 // that binds a durable receipt-signing key. It performs the same JWT signature,
 // issuer, audience, validity, debug, hardware, and image-policy checks as
 // VerifyGatewayAttestation, but deliberately performs no live TLS certificate,
-// exporter, or caller-nonce checks. The key commitment must be a member of the
-// token's eat_nonce set.
+// exporter, or caller-nonce checks. KeyCommitmentHex must be 64 lowercase hex
+// characters, and the token's top-level eat_nonce JSON array must contain a
+// direct string entry exactly equal to "rkv1" + KeyCommitmentHex; bare hex
+// entries are not accepted.
 func VerifyReceiptKeyAttestation(ctx context.Context, document []byte, opts VerifyReceiptKeyAttestationOptions) error {
 	if opts.Policy.AzureSNP != nil {
 		return attestationErr("raw AMD session evidence is not receipt-key evidence", nil)
@@ -713,16 +725,21 @@ func checkAttestationClaimsForBinding(claims map[string]any, policy AttestationP
 		return nil, attestationErr(fmt.Sprintf("image_reference mismatch: workload=%s, policy=%s", pyRepr(imageReference), policyDisplay), nil)
 	}
 
-	nonces := nonceList(claims)
+	var nonces []string
 	var nonceMatch *string
 	if bindingMode == attestationBindingReceiptKey {
-		receiptNonces := stringListClaim(claims["eat_nonce"])
-		if !containsFoldedSafeString(receiptNonces, nonceHex) {
-			return nil, attestationErr(fmt.Sprintf("nonce %s not present in JWT nonces %s", pyRepr(nonceHex), pyRepr(receiptNonces)), nil)
+		if !isLowercaseHex64(nonceHex) {
+			return nil, attestationErr("receipt-key commitment must be 64 lowercase hex characters", nil)
+		}
+		receiptNonces, ok := receiptKeyNonceList(claims["eat_nonce"])
+		expected := receiptKeyNonceLabel + nonceHex
+		if !ok || !containsSafeString(receiptNonces, expected) {
+			return nil, attestationErr("labelled receipt-key entry not present in JWT eat_nonce", nil)
 		}
 		nonce := nonceHex
 		nonceMatch = &nonce
 	} else {
+		nonces = nonceList(claims)
 		if len(tlsExporter) > 0 && nonceHex == "" {
 			return nil, attestationErr("fresh nonce required with exporter binding", nil)
 		}
@@ -869,6 +886,36 @@ func stringListClaim(value any) []string {
 	}
 }
 
+func receiptKeyNonceList(value any) ([]string, bool) {
+	switch v := value.(type) {
+	case []string:
+		return append([]string(nil), v...), true
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func isLowercaseHex64(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func findCertInNonces(nonces []string, tlsCertDER []byte) string {
 	if tlsCertDER == nil {
 		return ""
@@ -897,16 +944,6 @@ func containsSafeString(values []string, target string) bool {
 	}
 	for _, value := range values {
 		if safeEq(value, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsFoldedSafeString(values []string, target string) bool {
-	target = strings.ToLower(target)
-	for _, value := range values {
-		if safeEq(strings.ToLower(value), target) {
 			return true
 		}
 	}

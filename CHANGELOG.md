@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking change**: `VerifyReceiptKeyAttestation` (and `VerifyReceipt` for
+  GCP receipts) now requires the token's top-level `eat_nonce` JSON array to
+  contain a direct string entry exactly equal to `"rkv1" + KeyCommitmentHex`,
+  with `KeyCommitmentHex` supplied as 64 lowercase hexadecimal characters. A
+  bare hex commitment entry, an `eat_nonce` given as a single string instead
+  of an array, and a match that differs only in letter case are no longer
+  accepted, so GCP receipt-key attestation documents minted before the
+  gateway's labelled-entry release (and receipts that depend on them) no
+  longer verify. As before, the commitment is looked for in `eat_nonce`
+  only; a `nonces` claim never counts for a receipt key.
+
 ## 0.7.0
 
 - Add opt-in Azure SEV-SNP verification on the TLS connection used for
