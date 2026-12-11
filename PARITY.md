@@ -270,6 +270,28 @@ mutate a request after the SDK's final header scrub.
 | `policy_from_trust_release` | `PolicyFromTrustRelease` | Same defaults; Go takes an options struct. |
 | `verify_gateway_attestation` | `VerifyGatewayAttestation` | Same JWT/JWKS/claim verification. |
 
+## Python `batches.py` (sealed batches, a preview)
+
+The calls of the gateway's sealed batches step 4 in Go's style. The flows,
+the job file's layout and bytes, and the decisions the Python SDK took are
+the same; a job file written by one SDK is read by the other.
+
+| Python symbol | Go symbol | Notes |
+| --- | --- | --- |
+| `client.batches` | `Client.Batches` | A method returning `*Batches`. |
+| `Batches.create(endpoint=, model=, requests=, job_file=, ...)` | `Batches.Create` with `SealedBatchRequest` | `keep_custom_ids=False` is `OmitCustomIDs`; `replaces=` is `Replaces`; `timeout=` is `Timeout`. |
+| `Batches.create(job_file=)` alone | `Batches.Resend` | Sends the stored body again; a call of its own in Go. |
+| `Batches.open` | `Batches.Open` | No network. |
+| `Batches.create_unsealed`, `retrieve_unsealed`, `delete_unsealed` | `Batches.CreateUnsealed`, `RetrieveUnsealed`, `DeleteUnsealed` | Return the batch object as `map[string]any`. |
+| `SealedBatchJob.refresh`, `wait`, `delete` | `SealedBatchJob.Refresh`, `Wait`, `Delete` | `Wait` takes the time allowed as its argument. |
+| `SealedBatchJob.results`, `partial_results` | `SealedBatchJob.Results`, `PartialResults` | `iter.Seq2[SealedBatchResult, error]`. |
+| `SealedBatchJob.state` | `SealedBatchJob.State` | Reads the job file. |
+| `SealedBatchStatus`, `SealedBatchSummary`, `ReplacedBatch`, `SealedBatchResult` | Same names | Go fields; `response` and `error` are `json.RawMessage`. |
+| `ExternalResultKey` | `ExternalResultKey`, `NewExternalResultKey` | Go takes a `crypto/hpke` private key (for example over a hardware key through `hpke.NewDHKEMPrivateKey`). |
+| `SealedBatchError` and its subclasses | `SealedBatchError` | One type: `Kind` (sealing_key, job_file, request, check, create, read) and `Outcome` in place of the classes; `Step`, `Check`, `Index`, `RefusalReason`, `Rule`, `DetailMessage`, `ProofOfAcceptance` and `Replaced` as fields. |
+| `SealedCryptoUnavailableError` | `ErrSealedBatchesUnavailable` | Go 1.26's `crypto/hpke` has both suites; only an older Go cannot seal. |
+| `AsyncBatches`, `AsyncSealedBatchJob` | N/A | Go is synchronous with `context.Context` cancellation by design. |
+
 ## Client telemetry header channel (`_telemetry.py`)
 
 Contract v1 of `docs/client-telemetry.md` (Lore-Hex/quill-router), header

@@ -9,7 +9,7 @@ The package also exposes the same stable routing/privacy aliases and five
 atomic orchestration builders as the other official SDKs: Synth, Advisor,
 Selector, MapReduce, and Subagent.
 
-Requires Go 1.23 or later. Raw AMD hardware verification uses Google's go-sev-guest library.
+Requires Go 1.23 or later; sealed batches need Go 1.26 or later. Raw AMD hardware verification uses Google's go-sev-guest library.
 
 - Repository: https://github.com/Lore-Hex/trusted-router-go
 - Homepage: https://trustedrouter.com
@@ -305,6 +305,90 @@ The `/receipt-attestation` endpoint serves the document for the instance that
 answers that fetch. When verifying a compact receipt, retry the fetch until
 SHA-256 of the returned bytes matches the receipt's `att_sha256` claim, then
 pass those unchanged bytes to `VerifyReceipt`.
+
+## Batches (a preview)
+
+`client.Batches()` is the batch API, sealed by default. A **sealed** batch is
+encrypted on this machine, request by request, to a key that exists only
+inside attested gateway enclaves; each answer comes back sealed to a result
+key that this client made and never sends, and signed by the key's epoch. The
+SDK checks the receipt, the final summary and every answer before it shows
+anything. An **unsealed** batch (`CreateUnsealed`) is today's API: protected
+at rest under the gateway's held key, and readable inside an enclave that
+holds the epoch. A batch says which it is in its `sealed` field;
+`provider_native` marks an unsealed batch that was uploaded to a model
+provider as a file for the provider's batch price, which is never done with a
+sealed one.
+
+```go
+job, err := client.Batches().Create(ctx, trustedrouter.SealedBatchRequest{
+	Endpoint: "/v1/chat/completions",
+	Model:    "openai/gpt-4o-mini",
+	Requests: []trustedrouter.BatchRequest{
+		{CustomID: "a", Body: map[string]any{"messages": []map[string]any{{"role": "user", "content": "Say hello."}}}},
+	},
+	// The job file holds the result key: keep it where your secrets live.
+	JobFile: "orders-2026-12.sealed.json",
+})
+var sealedErr *trustedrouter.SealedBatchError
+if errors.As(err, &sealedErr) {
+	// Kind and Outcome say what is known: in this preview, that the sealing
+	// key could not be checked, so nothing was sealed.
+	fmt.Println(sealedErr.Kind, sealedErr.Outcome, sealedErr.Message)
+} else if err == nil {
+	// job.Wait(ctx, 24*time.Hour) reads the job until it has ended.
+	status, err := job.Refresh(ctx, nil)
+	if err == nil && status.Ended {
+		for result, err := range job.Results(ctx, nil) {
+			if err != nil {
+				panic(err)
+			}
+			fmt.Println(result.CustomID, string(result.Response))
+		}
+	}
+}
+```
+
+**The job file is the job.** `Create` writes it, and the sealed body beside it
+(`orders-2026-12.sealed.body`), before it sends anything; `Batches.Open` loads
+it later, in any process, without the network. It holds the result key's
+private seed in the clear: whoever has the file can read the answers, and
+without it nobody can. The SDK never prints the seed and never puts it into an
+error. On Linux and macOS both files are readable by their owner only (mode
+0600); Windows does not keep that mode, so there keep them in a folder only
+you can read. A result key kept elsewhere, such as a hardware key, can be
+given with `NewExternalResultKey`; the job file then names it instead.
+
+A create whose outcome is not known is sent again from the stored body, byte
+for byte; the SDK never seals the same requests a second time by itself.
+`Resend` sends the stored body again from a later process, and
+`SealedBatchRequest.Replaces` seals the requests again only on your word,
+knowing that a second batch may then run and be charged beside the first.
+Results come only after the summary and every answer have been checked, in
+request order; `PartialResults` gives the verified answers of a job whose
+key was lost, never as the whole job.
+
+The SDK seals with the X-Wing suite (ML-KEM-768 with X25519) when the gateway
+offers it, and with X25519 otherwise; a batch sealed with X25519 loses the
+protection against a later quantum computer, and nothing else.
+
+Sealed batches are a preview, and need Go 1.26 or later (`crypto/hpke`); with
+an older Go every sealed call returns `ErrSealedBatchesUnavailable`. This
+build cannot yet check the sealing key's custody list (its fetch from the
+trust hosts and its Sigstore verification are not built), so `Create` refuses
+to seal and says so, before anything is fetched, written or sent. Until the
+gateway takes sealed batches, it answers a sealed create as an unknown field,
+which `Create` reports plainly. Unsealed batches work today, with every Go:
+
+```go
+batch, err := client.Batches().CreateUnsealed(ctx, trustedrouter.UnsealedBatchRequest{
+	Endpoint: "/v1/chat/completions",
+	Model:    "openai/gpt-4o-mini",
+	Requests: []trustedrouter.BatchRequest{
+		{CustomID: "a", Body: map[string]any{"messages": []map[string]any{{"role": "user", "content": "Say hello."}}}},
+	},
+})
+```
 
 ## CLI
 
