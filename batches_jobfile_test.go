@@ -198,7 +198,7 @@ func TestTheSeedIsNeverPrinted(t *testing.T) {
 		fmt.Sprint(job), fmt.Sprintf("%+v", job), fmt.Sprintf("%#v", job), fmt.Sprintf("%v", *job.ResultKey.Seed),
 		fmt.Sprintf("%x", *job.ResultKey.Seed), fmt.Sprintf("%s", job.ResultKey.Seed), fmt.Sprintf("%d", *job.ResultKey.Seed),
 	} {
-		if strings.Contains(text, seedB64) || strings.Contains(text, seedHex) || strings.Contains(text, fmt.Sprint(job.ResultKey.Seed[:])) {
+		if strings.Contains(text, seedB64) || strings.Contains(text, seedHex) || strings.Contains(text, fmt.Sprintf("%d", job.ResultKey.Seed[:])) {
 			t.Errorf("the seed is printed: %.200s", text)
 		}
 	}
