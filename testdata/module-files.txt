@@ -80,6 +80,8 @@ scripts/mutation-check/main.go
 scripts/mutation-check/main_test.go
 scripts/mutation-check/mutations.json
 scripts/mutation-check/static.go
+scripts/sync-sealed-vectors/main.go
+scripts/sync-sealed-vectors/main_test.go
 sdk_contract_test.go
 session.go
 session_test.go
@@ -94,6 +96,18 @@ testdata/artifact-before.txt
 testdata/auth-wire-fixtures.json
 testdata/module-files.txt
 testdata/release-files.txt
+testdata/sealed-batches.source.json
+testdata/sealed-batches/README.md
+testdata/sealed-batches/answers.json
+testdata/sealed-batches/deletion-marker.json
+testdata/sealed-batches/epochs.json
+testdata/sealed-batches/header-and-id.json
+testdata/sealed-batches/primitives/hpke-pq.json
+testdata/sealed-batches/primitives/hpke-rfc9180.json
+testdata/sealed-batches/primitives/mlkem768-accumulated.json
+testdata/sealed-batches/receipt-refusal-detail.json
+testdata/sealed-batches/sealing.json
+testdata/sealed-batches/spelling.json
 transport.go
 transport_test.go
 verified_transport.go

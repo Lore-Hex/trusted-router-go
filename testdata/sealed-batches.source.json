@@ -1,0 +1,17 @@
+{
+  "source": "Lore-Hex/quill-cloud-proxy testdata/sealed-batches",
+  "commit": "cd8c3c5cc70e2c119d1927d71ceecf58b302cf14",
+  "files": {
+    "README.md": "818801c4f09d24af32b4a610ce451986dec8ef3198845f704c0766dd4200cb62",
+    "answers.json": "b0e6ca24b5fd22f2ac094776a2b8acfd16de533817bdca2b0afc46f0c1099a81",
+    "deletion-marker.json": "b492093a58d6c24b1a10545fa42b8f3f55d469e9ba04dce204f10a594667bffb",
+    "epochs.json": "58390696fb52fe8e1d10eed46a499bca89d66357f827abf0c16576dacd8211e5",
+    "header-and-id.json": "1e4a71a4b933b074629373ae44c27ecbfce33859fd4ca27dc5a437c0d31bc8ff",
+    "primitives/hpke-pq.json": "50d8c47466ff47c7500abaffbe2eb3b780783b5bfb8910bec20265e1db0cc841",
+    "primitives/hpke-rfc9180.json": "1331864af63c436d04f4d2539b9422b57c91100903290c8b7f80dab68dea19d3",
+    "primitives/mlkem768-accumulated.json": "ada835f343d3f404e5987779e7350c67247c9a5003ac44c11e4d0a99186e7ff8",
+    "receipt-refusal-detail.json": "8551466d3a61ac34692a0c6fba2aec4456286c9d47ff720e76c3fa219983c8b4",
+    "sealing.json": "3bdf2d4417cdfad3ca8d6c60458c3515cc9bb1009e236718f6a2a001ea58a484",
+    "spelling.json": "2df778c90a1ccd71e9e5895bf6bb5fc89bc2aa0420f9aae44af5d319c2a78363"
+  }
+}
