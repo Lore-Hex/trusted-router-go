@@ -94,12 +94,11 @@ func TestSyncCopiesACommitAndFindsAStaleCopy(t *testing.T) {
 	copyTo, recordFile := filepath.Join(dir, "copy"), filepath.Join(dir, "record.json")
 	run := func(write bool, ref string) (int, string) {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
-		status, err := syncVectors(context.Background(), gateway, ref, copyTo, recordFile, write, &stdout, &stderr)
+		status, report, err := syncVectors(context.Background(), gateway, ref, copyTo, recordFile, write)
 		if err != nil {
 			t.Fatalf("sync: %v", err)
 		}
-		return status, stdout.String() + stderr.String()
+		return status, report
 	}
 
 	if status, out := run(false, "HEAD"); status != 1 || !strings.Contains(out, "missing from the copy: a.json") {
@@ -164,7 +163,7 @@ func TestSyncCopiesACommitAndFindsAStaleCopy(t *testing.T) {
 		t.Fatalf("a record edited by hand: %d %s", status, out)
 	}
 
-	if _, err := syncVectors(context.Background(), gateway, "no-such-ref", copyTo, recordFile, false, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+	if _, _, err := syncVectors(context.Background(), gateway, "no-such-ref", copyTo, recordFile, false); err == nil {
 		t.Fatal("a ref that names no commit was read")
 	}
 }

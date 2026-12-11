@@ -29,7 +29,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -68,60 +67,65 @@ func main() {
 		fmt.Fprintln(os.Stderr, "run sync-sealed-vectors from the repository root")
 		os.Exit(1)
 	}
-	status, err := syncVectors(context.Background(), *gateway, *ref, filepath.Join(root, filepath.FromSlash(copyDir)),
-		filepath.Join(root, filepath.FromSlash(recordPath)), *write, os.Stdout, os.Stderr)
+	status, report, err := syncVectors(context.Background(), *gateway, *ref, filepath.Join(root, filepath.FromSlash(copyDir)),
+		filepath.Join(root, filepath.FromSlash(recordPath)), *write)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if status != 0 {
+		fmt.Fprint(os.Stderr, report)
+	} else {
+		fmt.Print(report)
+	}
 	os.Exit(status)
 }
 
-// syncVectors checks the copy against the vectors at ref (1 when it is stale), or
-// copies them and writes the record (write).
-func syncVectors(ctx context.Context, gateway, ref, copyTo, record string, write bool, stdout, stderr io.Writer) (int, error) {
+// syncVectors checks the copy against the vectors at ref (status 1 when it is
+// stale), or copies them and writes the record (write). It returns what to
+// print.
+func syncVectors(ctx context.Context, gateway, ref, copyTo, record string, write bool) (int, string, error) {
 	commit, err := commitOf(ctx, gateway, ref)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	source, err := committedFiles(ctx, gateway, commit)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if !write {
 		copied, err := files(copyTo)
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		problems := differences(source, copied)
 		problems = append(problems, recordProblems(record, source)...)
 		if len(problems) > 0 {
-			fmt.Fprintf(stderr, "the copy of the sealed batch vectors is stale against %s:\n", commit)
+			var report strings.Builder
+			report.WriteString("the copy of the sealed batch vectors is stale against " + commit + ":\n")
 			for _, line := range problems {
-				fmt.Fprintf(stderr, "  %s\n", line)
+				report.WriteString("  " + line + "\n")
 			}
-			return 1, nil
+			return 1, report.String(), nil
 		}
-		fmt.Fprintf(stdout, "the copy of the sealed batch vectors is current (%d files, %s)\n", len(source), commit)
-		return 0, nil
+		return 0, fmt.Sprintf("the copy of the sealed batch vectors is current (%d files, %s)\n", len(source), commit), nil
 	}
 	if err := os.RemoveAll(copyTo); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	for _, name := range sortedNames(source) {
 		target := filepath.Join(copyTo, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // G301: test vectors in the repository tree.
-			return 0, err
+			return 0, "", err
 		}
 		if err := os.WriteFile(target, source[name], 0o644); err != nil { //nolint:gosec // G306: test vectors in the repository tree.
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if err := os.WriteFile(record, recordBytes(source, commit), 0o644); err != nil { //nolint:gosec // G306: the record is a tracked repository file.
-		return 0, err
+		return 0, "", err
 	}
-	fmt.Fprintf(stdout, "copied %d files of the sealed batch vectors at %s\n", len(source), commit)
-	return 0, nil
+	return 0, fmt.Sprintf("copied %d files of the sealed batch vectors at %s\n", len(source), commit), nil
 }
 
 // git runs git in the gateway repository with a fixed argument list.
