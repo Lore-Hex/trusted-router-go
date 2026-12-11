@@ -281,7 +281,7 @@ func TestWhatAClientKeepsIsReadStrictly(t *testing.T) {
 	}{
 		"a member twice at the top":   {`{"a":1,"a":1}`, ErrDuplicate},
 		"a member twice deep inside":  {`{"a":[{"b":1,"b":2}]}`, ErrDuplicate},
-		"a member twice by an escape": {`{"a":1,"a":1}`, ErrDuplicate},
+		"a member twice by an escape": {`{"a":1,"` + "\\" + `u0061":1}`, ErrDuplicate},
 		"not UTF-8":                   {"{\"a\":\"\xff\"}", ErrNotUTF8},
 		"two values":                  {`{} {}`, ErrNotJSON},
 		"a list":                      {`[1]`, ErrValue},

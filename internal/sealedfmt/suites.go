@@ -185,3 +185,17 @@ func NewCreateSender(header Header, sealingKey []byte) ([]byte, *hpke.Sender, er
 	}
 	return enc, sender, nil
 }
+
+// SuiteOf returns the suite whose KEM a private key is of, the caller's own
+// key among them, and false for a key of any other KEM.
+func SuiteOf(key hpke.PrivateKey) (string, bool) {
+	if key == nil {
+		return "", false
+	}
+	for _, name := range []string{SuiteX25519, SuiteXWing} {
+		if s, _ := suiteNamed(name); s.sameKEM(key) {
+			return name, true
+		}
+	}
+	return "", false
+}

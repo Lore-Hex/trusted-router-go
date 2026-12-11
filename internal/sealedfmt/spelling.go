@@ -288,3 +288,10 @@ func (r *reader) end() bool {
 func DecodeBase64(text string) ([]byte, bool) {
 	return decodeBase64([]byte(text))
 }
+
+// ValidText reports whether s is a text of 1 to limit bytes: printable ASCII
+// characters other than the quotation mark and the backslash, as every text
+// of the header is.
+func ValidText(s string, limit int) bool {
+	return validText(s, limit)
+}

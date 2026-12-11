@@ -1,0 +1,1440 @@
+//go:build go1.26
+
+package trustedrouter
+
+// batches_sealed.go is the SEALED BATCH CLIENT's flows (sealed batches, step
+// 4: "Rules for a client" and "What the client does when the gateway says
+// no"), built with Go 1.26 and later only, for crypto/hpke. The byte formats
+// and the client's checks are internal/sealedfmt's; the job file is
+// batches_jobfile.go's; the sealing key's check is batches_trust.go's.
+//
+// The rules followed:
+//
+//   - A create is sealed once. Whatever its outcome, the SDK never seals the
+//     same requests again by itself; it sends the stored body again, byte for
+//     byte, while the outcome is not known, and only the caller's explicit
+//     word (SealedBatchRequest.Replaces) seals them again, as a new batch.
+//   - An answer over TLS is not evidence. A job is accepted only once
+//     something the epoch signed for it has verified: the receipt, a final
+//     summary or an answer. A signed refusal says only that one instance
+//     refused the body.
+//   - Everything that comes back is checked before it is shown, and every
+//     answer's size is checked before it is parsed.
+//   - The job file is read again before each write of its state: another
+//     process may have written it meanwhile, and a state it holds is never
+//     moved back.
+//
+// Every request goes through the transport engine once (singleAttempt): the
+// flow decides on each answer itself, and pauses between attempts with
+// Retry-After as a floor under its own pause.
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/hpke"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Lore-Hex/trusted-router-go/internal/sealedfmt"
+)
+
+const (
+	sealedHeaderName     = "TR-Sealed-Header"
+	sealedEncName        = "TR-Sealed-Enc"
+	sealedFirstPause     = time.Second
+	sealedLastPause      = 30 * time.Second
+	sealedWaitFirstPause = 2 * time.Second
+	sealedWaitLastPause  = 60 * time.Second
+	// maxSealedAnswerBytes bounds what is read of an answer that is not a
+	// read of a batch: the reply to a create, an error answer, a delete's.
+	// The limits of the answers that carry an object are within it, and
+	// each is checked before its answer is parsed.
+	maxSealedAnswerBytes = 64 << 10
+	// maxSealingKeyAnswerBytes bounds the answer of GET /sealing-key.
+	maxSealingKeyAnswerBytes = 1 << 20
+)
+
+// sealedRuntime is what the sealed flows need beside their arguments: the
+// client whose transport and API key they use, the sealing key's checker,
+// the clock and the pause. Production's is newSealedRuntime's; the tests
+// give theirs.
+type sealedRuntime struct {
+	client  *Client
+	checker sealingKeyChecker
+	now     func() time.Time
+	sleep   func(context.Context, time.Duration) error
+}
+
+func newSealedRuntime(c *Client) *sealedRuntime {
+	return &sealedRuntime{client: c, checker: productionChecker{}, now: time.Now, sleep: sleepContext}
+}
+
+func (b *Batches) sealedRuntime() *sealedRuntime {
+	if b.runtime != nil {
+		return b.runtime
+	}
+	return newSealedRuntime(b.client)
+}
+
+func (j *SealedBatchJob) sealedRuntime() *sealedRuntime {
+	if j.runtime != nil {
+		return j.runtime
+	}
+	return newSealedRuntime(j.client)
+}
+
+// NewExternalResultKey makes a result key whose private half the caller
+// keeps elsewhere: key is an X25519 (DHKEM) or an X-Wing private key as Go
+// 1.26's crypto/hpke takes one, for instance from hpke.NewDHKEMPrivateKey or
+// hpke.NewHybridPrivateKey over a hardware key. name is what the job file
+// keeps for it under external. The key has to be one its suite can seal to.
+func NewExternalResultKey(name string, key hpke.PrivateKey) (*ExternalResultKey, error) {
+	if name == "" {
+		return nil, requestError("result_key_invalid", "a result key kept elsewhere needs a name for the job file", -1, nil)
+	}
+	suite, ok := sealedfmt.SuiteOf(key)
+	if !ok {
+		return nil, requestError("result_key_invalid", "a result key has to be an X25519 or an X-Wing key of crypto/hpke", -1, nil)
+	}
+	if err := sealedfmt.CheckResultKey(suite, key.PublicKey().Bytes()); err != nil {
+		return nil, requestError("result_key_unusable", "the result key's suite cannot seal to it", -1, err)
+	}
+	return &ExternalResultKey{name: name, key: key}, nil
+}
+
+// externalKey returns the caller's key and its suite.
+func externalKey(k *ExternalResultKey) (hpke.PrivateKey, string, error) {
+	key, ok := k.key.(hpke.PrivateKey)
+	if !ok {
+		return nil, "", requestError("result_key_invalid", "a result key kept elsewhere is made with NewExternalResultKey", -1, nil)
+	}
+	suite, ok := sealedfmt.SuiteOf(key)
+	if !ok {
+		return nil, "", requestError("result_key_invalid", "a result key has to be an X25519 or an X-Wing key of crypto/hpke", -1, nil)
+	}
+	return key, suite, nil
+}
+
+// --- errors ------------------------------------------------------------------
+
+func requestError(reason, message string, index int64, cause error) *SealedBatchError {
+	return &SealedBatchError{Kind: SealedErrorRequest, Reason: reason, Message: message, Index: index, Err: cause}
+}
+
+func createError(outcome, reason, message, path string, status int, cause error) *SealedBatchError {
+	return &SealedBatchError{Kind: SealedErrorCreate, Outcome: outcome, Reason: reason, Message: message, JobFile: path, StatusCode: status, Index: -1, Err: cause}
+}
+
+func readError(outcome, reason, message string, status int, cause error) *SealedBatchError {
+	return &SealedBatchError{Kind: SealedErrorRead, Outcome: outcome, Reason: reason, Message: message, StatusCode: status, Index: -1, Err: cause}
+}
+
+// formatReason is this implementation's word for each refusal of
+// internal/sealedfmt.
+func formatReason(err error) string {
+	for _, r := range []struct {
+		err  error
+		word string
+	}{
+		{sealedfmt.ErrTooLarge, "too_large"}, {sealedfmt.ErrSpelling, "not_one_spelling"},
+		{sealedfmt.ErrValue, "invalid_value"}, {sealedfmt.ErrFields, "invalid_fields"},
+		{sealedfmt.ErrDuplicate, "duplicate_field"}, {sealedfmt.ErrNotJSON, "not_json"},
+		{sealedfmt.ErrNotUTF8, "not_utf8"}, {sealedfmt.ErrByteOrderMark, "byte_order_mark"},
+		{sealedfmt.ErrRequest, "invalid_request"}, {sealedfmt.ErrCount, "count"},
+		{sealedfmt.ErrResultKeyUnusable, "result_key_unusable"}, {sealedfmt.ErrOpen, "open"},
+		{sealedfmt.ErrSignature, "signature"}, {sealedfmt.ErrAnswer, "not_the_answer"},
+		{sealedfmt.ErrNotSealed, "not_sealed"}, {sealedfmt.ErrEncLength, "enc_length"},
+		{sealedfmt.ErrBatchID, "batch_id"}, {sealedfmt.ErrHeaderHash, "header_hash"},
+		{sealedfmt.ErrEpoch, "epoch"}, {sealedfmt.ErrKept, "kept"},
+		{sealedfmt.ErrAnswerSet, "set"}, {sealedfmt.ErrRun, "run"},
+		{sealedfmt.ErrDetailPlaintext, "detail_plaintext"},
+	} {
+		if errors.Is(err, r.err) {
+			return r.word
+		}
+	}
+	return "invalid"
+}
+
+// checkError is a refusal of what came back by one of the client's checks:
+// Check is its number (0 for an answer refused before the checks), and
+// Reason names the rule, as summary_ or answer_ and the word of the refusal.
+func checkError(err error) *SealedBatchError {
+	var refused *sealedfmt.CheckError
+	if !errors.As(err, &refused) {
+		return &SealedBatchError{Kind: SealedErrorCheck, Reason: formatReason(err), Index: -1, Err: err,
+			Message: "the gateway's answer is not one a client can check (" + formatReason(err) + "); nothing of it is shown"}
+	}
+	word := formatReason(refused.Err)
+	if errors.Is(refused.Err, sealedfmt.ErrSpelling) || errors.Is(refused.Err, sealedfmt.ErrValue) || errors.Is(refused.Err, sealedfmt.ErrTooLarge) {
+		word = "spelling"
+	}
+	what := "answer_"
+	if refused.Check == 1 {
+		what = "summary_"
+	}
+	message := "check " + strconv.Itoa(refused.Check) + " refused"
+	if refused.Index >= 0 {
+		message += " the answer at " + strconv.FormatInt(refused.Index, 10)
+	}
+	return &SealedBatchError{Kind: SealedErrorCheck, Check: refused.Check, Index: refused.Index, Reason: what + word, Err: err,
+		Message: message + " (" + what + word + "); nothing of this job is shown"}
+}
+
+// --- the transport -----------------------------------------------------------
+
+// sealedReply is one answer of the batch API.
+type sealedReply struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// exchange sends one request of the batch API, once, to the API host's
+// root. An error is no answer: a connection that failed or broke. It reads
+// at most limit bytes of the answer plus one (0 reads it all), so that an
+// answer over its limit is known to be, and is refused before it is parsed.
+func (r *sealedRuntime) exchange(ctx context.Context, method, path string, headers map[string]string, body []byte, limit int) (*sealedReply, error) {
+	c := r.client
+	resp, err := c.do(ctx, requestSpec{
+		method:        method,
+		path:          path,
+		body:          body,
+		hasBody:       body != nil,
+		opts:          &CallOptions{ExtraHeaders: headers},
+		candidates:    []string{c.apiRoot()},
+		singleAttempt: true,
+		telemetry:     telemetryRequestFactsFor(method, path, nil),
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // Close is best-effort cleanup; preserve the completed operation result.
+	var reader io.Reader = resp.Body
+	if limit > 0 {
+		reader = io.LimitReader(resp.Body, int64(limit)+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	return &sealedReply{status: resp.StatusCode, header: resp.Header.Clone(), body: data}, nil
+}
+
+// code is error.code of an answer within limit bytes, or "".
+func (reply *sealedReply) code(limit int) string {
+	document, err := sealedfmt.ReadAnswer(reply.body, limit)
+	if err != nil {
+		return ""
+	}
+	code, _ := sealedfmt.ErrorCode(document)
+	return code
+}
+
+// describe says what an answer was, for a message: its status and code.
+func describe(reply *sealedReply) string {
+	if reply == nil {
+		return "no answer"
+	}
+	if code := reply.code(maxSealedAnswerBytes); code != "" {
+		return strconv.Itoa(reply.status) + " " + code
+	}
+	return strconv.Itoa(reply.status)
+}
+
+func statusOf(reply *sealedReply) int {
+	if reply == nil {
+		return 0
+	}
+	return reply.status
+}
+
+// retryAfterOf is the Retry-After an answer gave, bounded as everywhere.
+func retryAfterOf(reply *sealedReply) *float64 {
+	if reply == nil {
+		return nil
+	}
+	return retryAfterSeconds(reply.header)
+}
+
+// pauseFor is how long to wait before asking again: the gateway's Retry-After
+// is a floor under the client's own pause, and never takes the pause away
+// (Retry-After: 0).
+func pauseFor(retryAfter *float64, pause time.Duration) time.Duration {
+	if retryAfter == nil {
+		return pause
+	}
+	return max(pause, time.Duration(*retryAfter*float64(time.Second)))
+}
+
+// fetchSealingKey is step 1: GET /sealing-key from the API host, with no
+// credential.
+func (r *sealedRuntime) fetchSealingKey(ctx context.Context) ([]byte, error) {
+	resp, err := r.client.absoluteRequest(ctx, http.MethodGet, r.client.apiRoot()+sealingKeyPath)
+	if err != nil {
+		return nil, sealingKeyError(1, "sealing_key_unavailable", "the sealing key could not be fetched: no answer; nothing was sealed")
+	}
+	defer resp.Body.Close() //nolint:errcheck // Close is best-effort cleanup; preserve the completed operation result.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSealingKeyAnswerBytes+1))
+	if err != nil {
+		return nil, sealingKeyError(1, "sealing_key_unavailable", "the sealing key could not be fetched: the answer broke off; nothing was sealed")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, sealingKeyError(1, "sealing_key_unavailable", "the sealing key could not be fetched: "+describe(&sealedReply{status: resp.StatusCode, body: data})+"; nothing was sealed")
+	}
+	if len(data) > maxSealingKeyAnswerBytes {
+		return nil, sealingKeyError(1, "invalid_envelope", "the answer of /sealing-key is over its limit; nothing was sealed")
+	}
+	return data, nil
+}
+
+// --- the job as the client holds it ------------------------------------------
+
+// batchView is one batch as the client holds it: its header and enc, the
+// epoch's id and its result-signing key.
+type batchView struct {
+	batch      sealedfmt.Batch
+	epoch      sealedfmt.EpochID
+	signingKey ed25519.PublicKey
+}
+
+func newBatchView(header, enc []byte, epoch string, signingKey []byte) (batchView, error) {
+	batch, err := sealedfmt.NewBatch(header, enc)
+	if err != nil {
+		return batchView{}, err
+	}
+	id, ok := sealedfmt.ParseEpochID(epoch)
+	if !ok || len(signingKey) != ed25519.PublicKeySize {
+		return batchView{}, sealedfmt.ErrValue
+	}
+	return batchView{batch: batch, epoch: id, signingKey: ed25519.PublicKey(bytes.Clone(signingKey))}, nil
+}
+
+func viewOf(j jobFile) (batchView, error) {
+	view, err := newBatchView(j.Header, j.Enc, j.Epoch.ID, j.Epoch.ResultSigningKey)
+	if err != nil {
+		return batchView{}, refusedJobFile("the job file does not hold a sealed batch")
+	}
+	return view, nil
+}
+
+// readHeaders are the two request headers that carry the header and enc.
+func (v batchView) readHeaders() map[string]string {
+	header, enc := v.batch.ReadHeaders()
+	return map[string]string{sealedHeaderName: header, sealedEncName: enc}
+}
+
+// resultKeyOf is the job's result key: derived from the job file's seed, or
+// the caller's own, which has to be the job's.
+func resultKeyOf(j jobFile, external *ExternalResultKey) (hpke.PrivateKey, error) {
+	if j.ResultKey.Seed != nil {
+		key, _, err := sealedfmt.DeriveResultKey(j.ResultKey.Suite, j.ResultKey.Seed[:])
+		if err != nil {
+			return nil, refusedJobFile("the job file's result key cannot be derived")
+		}
+		return key, nil
+	}
+	if external == nil {
+		return nil, jobFileError("result_key_missing", "the job's result key is kept elsewhere ("+j.ResultKey.External+"); pass it as ResultKey to open its answers", "", nil)
+	}
+	key, _, err := externalKey(external)
+	if err != nil {
+		return nil, err
+	}
+	if !sealedfmt.ResultKeyMatches(j.ResultKey.Suite, key, j.ResultKey.PublicKey) {
+		return nil, jobFileError("result_key_mismatch", "the result key given is not the job's", "", nil)
+	}
+	return key, nil
+}
+
+// sealedOwner is step 2's owner of a batch: the SHA-256, in lowercase hex, of
+// the API key as the gateway takes it, the value after Bearer.
+func sealedOwner(apiKey string) (string, error) {
+	if apiKey == "" {
+		return "", requestError("api_key_missing", "a sealed batch needs the API key it belongs to", -1, nil)
+	}
+	for i := 0; i < len(apiKey); i++ {
+		if apiKey[i] < 0x21 || apiKey[i] > 0x7e {
+			return "", requestError("api_key_invalid", "the API key holds white space or a character a header cannot carry", -1, nil)
+		}
+	}
+	sum := sha256.Sum256([]byte(apiKey))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// current is the job file as it is now. It is read again before its state is
+// written, since another process may have written it meanwhile (a receipt it
+// got, say); it must still be this job's.
+func (r *sealedRuntime) current(path string, j jobFile) (jobFile, error) {
+	current, err := readJobFile(path)
+	if err != nil {
+		return jobFile{}, err
+	}
+	if current.BatchID != j.BatchID {
+		return jobFile{}, jobFileError("job_file_changed", filepath.Base(path)+" now holds another batch; it is not written", path, nil)
+	}
+	return current, nil
+}
+
+// saveJob writes a job file's new state in place of its old one.
+func saveJob(path string, j jobFile) error {
+	raw, err := jobFileBytes(j)
+	if err != nil {
+		return err
+	}
+	if err := writeReplacingFile(path, raw); err != nil {
+		return jobFileError("job_file_unwritable", "the job file "+filepath.Base(path)+" cannot be written", path, err)
+	}
+	return nil
+}
+
+// accept marks the job accepted and removes the stored body. A receipt that
+// the file holds already stays, and a job that is accepted already is not
+// written again unless it gains its receipt.
+func (r *sealedRuntime) accept(path string, j jobFile, receipt []byte) (jobFile, error) {
+	current, err := r.current(path, j)
+	if err != nil {
+		return jobFile{}, err
+	}
+	if current.State == SealedStateAccepted && (receipt == nil || current.Receipt != nil) {
+		return current, nil
+	}
+	if current.Receipt != nil {
+		receipt = nil
+	}
+	body := current.Body
+	updated := current.accepted(receipt)
+	if err := saveJob(path, updated); err != nil {
+		return jobFile{}, err
+	}
+	if body != "" {
+		removeFile(filepath.Join(filepath.Dir(path), body))
+	}
+	return updated, nil
+}
+
+// newJob is the SealedBatchJob of a job file.
+func (r *sealedRuntime) newJob(path string, j jobFile, external *ExternalResultKey) *SealedBatchJob {
+	batch, _ := sealedfmt.ParseHeader(j.Header) //nolint:errcheck // The job file was read and checked to hold a sealed batch.
+	return &SealedBatchJob{ID: j.BatchID, JobFile: path, Suite: batch.Suite, ResultSuite: batch.ResultSuite,
+		client: r.client, resultKey: external, runtime: r}
+}
+
+// --- the requests, sealed ----------------------------------------------------
+
+// serializeRequests writes each request as the item of today's create,
+// {"custom_id":..,"body":{..}}, in compact JSON, and returns its custom_id.
+func serializeRequests(requests []BatchRequest) ([][]byte, []string, error) {
+	if len(requests) == 0 {
+		return nil, nil, requestError("invalid_request", "a batch needs at least one request", -1, nil)
+	}
+	if len(requests) > sealedfmt.MaxRequests {
+		return nil, nil, requestError("invalid_request", "a batch holds at most "+strconv.Itoa(sealedfmt.MaxRequests)+" requests", -1, nil)
+	}
+	plaintexts := make([][]byte, 0, len(requests))
+	customIDs := make([]string, 0, len(requests))
+	for i, request := range requests {
+		index := int64(i)
+		if !utf8.ValidString(request.CustomID) {
+			return nil, nil, requestError("invalid_request", "a request needs a custom_id of valid UTF-8", index, nil)
+		}
+		var out bytes.Buffer
+		encoder := json.NewEncoder(&out)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(request); err != nil {
+			return nil, nil, requestError("invalid_request", "a request that is not JSON", index, nil)
+		}
+		plaintext := bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+		var members map[string]json.RawMessage
+		if json.Unmarshal(plaintext, &members) != nil || len(members["body"]) == 0 || members["body"][0] != '{' {
+			return nil, nil, requestError("invalid_request", "a request needs a body that is a JSON object", index, nil)
+		}
+		plaintexts = append(plaintexts, plaintext)
+		customIDs = append(customIDs, request.CustomID)
+	}
+	return plaintexts, customIDs, nil
+}
+
+// poolObject is the create's pool object as it is sent: the terms given, in
+// their order, as compact JSON.
+func poolObject(p *BatchPoolTerms) []byte {
+	w := &jsonWriter{}
+	w.open()
+	w.text("max_price", p.MaxPrice)
+	w.text("finish_within", p.FinishWithin)
+	if p.OnDeadline != "" {
+		w.text("on_deadline", p.OnDeadline)
+	}
+	if p.MinPrivacy != "" {
+		w.text("min_privacy", p.MinPrivacy)
+	}
+	w.close()
+	return w.out
+}
+
+// --- create --------------------------------------------------------------------
+
+func sealedCreate(ctx context.Context, b *Batches, req SealedBatchRequest) (*SealedBatchJob, error) {
+	return b.sealedRuntime().create(ctx, req)
+}
+
+// create gets and checks the sealing key, makes the result key, seals, writes
+// the body file and the job file, sends the create and settles its outcome.
+func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
+	owner, err := sealedOwner(r.client.apiKey)
+	if err != nil {
+		return nil, err
+	}
+	if !sealedfmt.ValidText(req.Endpoint, sealedfmt.MaxEndpointBytes) {
+		return nil, requestError("invalid_endpoint", "the endpoint must be 1 to 256 printable ASCII characters other than \" and \\", -1, nil)
+	}
+	if !sealedfmt.ValidText(req.Model, sealedfmt.MaxModelBytes) {
+		return nil, requestError("invalid_model", "the model must be 1 to 1024 printable ASCII characters other than \" and \\", -1, nil)
+	}
+	var pool []byte
+	var terms *sealedfmt.PoolTerms
+	if req.Pool != nil {
+		pool = poolObject(req.Pool)
+		parsed, err := sealedfmt.PoolTermsFromCreate(pool)
+		if err != nil {
+			return nil, requestError("invalid_pool", "the Pool terms need max_price and finish_within, each 1 to 128 printable ASCII characters other than \" and \\", -1, err)
+		}
+		terms = &parsed
+	}
+	if req.JobFile == "" {
+		return nil, jobFileError("job_file_missing", "a sealed batch needs a job file to be kept in", "", nil)
+	}
+	jobPath := req.JobFile
+	bodyPath := filepath.Join(filepath.Dir(jobPath), bodyFileName(jobPath))
+	for _, path := range []string{jobPath, bodyPath} {
+		if _, err := os.Lstat(path); err == nil {
+			return nil, jobFileError("job_file_exists", filepath.Base(path)+" exists already; a new batch needs new files (to send a stored body again, use Resend)", path, nil)
+		}
+	}
+	var replaced *jobReplaces
+	if req.Replaces != "" {
+		old, err := readJobFile(req.Replaces)
+		if err != nil {
+			return nil, err
+		}
+		replaced = &jobReplaces{BatchID: old.BatchID, Header: old.Header, Enc: old.Enc, EpochID: old.Epoch.ID,
+			ResultSigningKey: old.Epoch.ResultSigningKey, JobFile: req.Replaces}
+	}
+	if err := r.checker.ready(); err != nil {
+		return nil, err
+	}
+	// X-Wing where it can be, X25519 otherwise: Go 1.26's crypto/hpke has
+	// both, so a create is sealed with X-Wing when the epoch has its key.
+	suites := []string{sealedfmt.SuiteXWing, sealedfmt.SuiteX25519}
+	var record jobResultKey
+	if req.ResultKey != nil {
+		key, suite, err := externalKey(req.ResultKey)
+		if err != nil {
+			return nil, err
+		}
+		record = jobResultKey{Suite: suite, PublicKey: key.PublicKey().Bytes(), External: req.ResultKey.name}
+	}
+	plaintexts, customIDs, err := serializeRequests(req.Requests)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := r.fetchSealingKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sealing, err := r.checker.check(envelope, r.now(), suites)
+	if err != nil {
+		return nil, err
+	}
+	if keyID, err := sealedfmt.KeyID(sealing.Suite, sealing.PublicKey); err != nil || keyID != sealing.KeyID ||
+		len(sealing.ResultSigningKey) != ed25519.PublicKeySize {
+		return nil, sealingKeyError(1, "invalid_document", "the sealing key does not match its key id; nothing was sealed")
+	}
+	if _, ok := sealedfmt.ParseEpochID(sealing.EpochID); !ok {
+		return nil, sealingKeyError(1, "invalid_document", "the sealing key's epoch id is not of its form; nothing was sealed")
+	}
+	if req.ResultKey == nil {
+		seed := new(resultSeed)
+		if _, err := rand.Read(seed[:]); err != nil {
+			return nil, requestError("no_randomness", "the operating system gave no randomness for the result key", -1, err)
+		}
+		_, public, err := sealedfmt.DeriveResultKey(suites[0], seed[:])
+		if err != nil {
+			return nil, requestError("result_key_invalid", "the result key could not be made", -1, err)
+		}
+		record = jobResultKey{Suite: suites[0], PublicKey: public, Seed: seed}
+	}
+	header := sealedfmt.Header{Suite: sealing.Suite, KeyID: sealing.KeyID, Endpoint: req.Endpoint, Model: req.Model,
+		Count: int64(len(plaintexts)), Owner: owner, ResultSuite: record.Suite, ResultKey: record.PublicKey, Pool: terms}
+	if _, err := rand.Read(header.SealID[:]); err != nil {
+		return nil, requestError("no_randomness", "the operating system gave no randomness for the seal id", -1, err)
+	}
+	headerBytes, err := header.Encode()
+	if err != nil {
+		return nil, requestError("header_invalid", "the batch's header cannot be built: "+formatReason(err), -1, err)
+	}
+	enc, sender, err := sealedfmt.NewCreateSender(header, sealing.PublicKey)
+	if err != nil {
+		return nil, sealingKeyError(1, "invalid_document", "the sealing key cannot be sealed to; nothing was sealed")
+	}
+	batchID, err := sealedfmt.BatchID(headerBytes, enc)
+	if err != nil {
+		return nil, requestError("header_invalid", "the batch id cannot be computed", -1, err)
+	}
+	job := jobFile{
+		BatchID: batchID, Endpoint: req.Endpoint, Model: req.Model, Count: header.Count,
+		Header: headerBytes, Enc: enc, ResultKey: record,
+		Epoch: jobEpoch{ID: sealing.EpochID, ResultSigningKey: bytes.Clone(sealing.ResultSigningKey),
+			SealNotAfter: sealing.SealNotAfter, OpenNotAfter: sealing.OpenNotAfter},
+		KeyEvidence: sealing.Evidence, State: SealedStateSealed, Body: filepath.Base(bodyPath), Replaces: replaced,
+	}
+	if !req.OmitCustomIDs {
+		job.CustomIDs = customIDs
+	}
+	// The job file's bytes are read back before either file is written: a
+	// job that would not reopen as itself leaves nothing behind and sends
+	// nothing.
+	encoded, err := jobFileBytes(job)
+	if err != nil {
+		return nil, err
+	}
+	block := sealedfmt.SealBlock{Suite: header.Suite, KeyID: header.KeyID, Enc: enc, SealID: header.SealID,
+		ResultSuite: header.ResultSuite, ResultKey: header.ResultKey, Count: header.Count}
+	err = writeNewFile(bodyPath, func(w io.Writer) error {
+		return sealedfmt.WriteCreate(func(part []byte) error {
+			_, err := w.Write(part)
+			return err
+		}, req.Endpoint, req.Model, block, pool, sender, plaintexts)
+	})
+	for _, plaintext := range plaintexts {
+		clear(plaintext)
+	}
+	if err != nil {
+		var tooLarge *sealedfmt.CreateSizeError
+		if errors.As(err, &tooLarge) {
+			return nil, requestError("create_too_large", fmt.Sprintf("the sealed body would exceed the create's 32 MiB; the first %d of the %d requests fit", tooLarge.Fit, tooLarge.Count), int64(tooLarge.Fit), err)
+		}
+		var sealedErr *SealedBatchError
+		if errors.As(err, &sealedErr) {
+			return nil, err
+		}
+		return nil, jobFileError("body_unwritable", "the sealed body cannot be written beside the job file", bodyPath, err)
+	}
+	if err := writeNewFile(jobPath, func(w io.Writer) error {
+		_, err := w.Write(encoded)
+		return err
+	}); err != nil {
+		removeFile(bodyPath)
+		var sealedErr *SealedBatchError
+		if errors.As(err, &sealedErr) {
+			return nil, err
+		}
+		return nil, jobFileError("job_file_unwritable", "the job file cannot be written", jobPath, err)
+	}
+	body, err := os.ReadFile(bodyPath) //nolint:gosec // G304: the body file this call just wrote.
+	if err != nil {
+		return nil, jobFileError("body_unreadable", "the stored body cannot be read back", bodyPath, err)
+	}
+	job, err = r.send(ctx, jobPath, job, body, r.now().Add(orDefault(req.Timeout, DefaultSealedCreateTimeout)), req.ResultKey, true)
+	if err != nil {
+		return nil, err
+	}
+	return r.newJob(jobPath, job, req.ResultKey), nil
+}
+
+func orDefault(value, fallback time.Duration) time.Duration {
+	if value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+func sealedResend(ctx context.Context, b *Batches, jobFile string, opts *SealedSendOptions) (*SealedBatchJob, error) {
+	var external *ExternalResultKey
+	var timeout time.Duration
+	if opts != nil {
+		external, timeout = opts.ResultKey, opts.Timeout
+	}
+	return b.sealedRuntime().resend(ctx, jobFile, external, orDefault(timeout, DefaultSealedCreateTimeout))
+}
+
+// resend sends a create whose outcome is not known again, from the stored
+// body, byte for byte. Without the body it cannot send again; it reads the
+// batch by its id instead. It never seals.
+func (r *sealedRuntime) resend(ctx context.Context, path string, external *ExternalResultKey, timeout time.Duration) (*SealedBatchJob, error) {
+	job, err := readJobFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if job.State == SealedStateAccepted {
+		return r.newJob(path, job, external), nil
+	}
+	view, err := viewOf(job)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := sealedOwner(r.client.apiKey)
+	if err != nil {
+		return nil, err
+	}
+	if owner != view.batch.Header.Owner {
+		return nil, createError(SealedOutcomeStopped, "owner_mismatch", "this job was sealed for another API key; the gateway takes it from that key only", path, 0, nil)
+	}
+	bodyPath := ""
+	if job.Body != "" {
+		bodyPath = filepath.Join(filepath.Dir(path), job.Body)
+	}
+	body, err := os.ReadFile(bodyPath) //nolint:gosec // G304: the body file the caller's job file names, beside it.
+	if bodyPath == "" || err != nil {
+		if found := r.evidence(ctx, view); found != nil {
+			job, err := r.accept(path, job, found.receipt)
+			if err != nil {
+				return nil, err
+			}
+			return r.newJob(path, job, external), nil
+		}
+		return nil, createError(SealedOutcomeUncertain, "body_missing",
+			"the stored body is gone, so the create cannot be sent again; a read of the batch by its id found nothing that the epoch signed. The batch may exist all the same", path, 0, nil)
+	}
+	if err := checkStoredBody(body, job, view); err != nil {
+		return nil, err
+	}
+	job, err = r.send(ctx, path, job, body, r.now().Add(timeout), external, false)
+	if err != nil {
+		return nil, err
+	}
+	return r.newJob(path, job, external), nil
+}
+
+// checkStoredBody checks that the stored body is this job's create: its
+// header, built from the body and the job's owner, is the job's, and so is
+// its enc.
+func checkStoredBody(body []byte, j jobFile, view batchView) error {
+	created, err := sealedfmt.ParseCreate(body)
+	if err != nil {
+		return jobFileError("body_invalid", "the stored body is not a sealed create ("+formatReason(err)+"); it is not sent", "", err)
+	}
+	header, err := created.Header(view.batch.Header.Owner)
+	if err != nil {
+		return jobFileError("body_invalid", "the stored body is not a sealed create; it is not sent", "", err)
+	}
+	raw, err := header.Encode()
+	if err != nil || !bytes.Equal(raw, j.Header) || !bytes.Equal(created.Seal.Enc, j.Enc) {
+		return jobFileError("body_mismatch", "the stored body is another batch's create; it is not sent", "", err)
+	}
+	return nil
+}
+
+// createOutcome is what one answer to a create says, by step 4's table.
+type createOutcome struct {
+	kind       string
+	reason     string
+	detail     string
+	receipt    []byte
+	refusal    []byte
+	retryAfter *float64
+}
+
+const (
+	outcomeAccepted  = "accepted"
+	outcomeRefused   = "refused"
+	outcomeRejected  = "rejected"
+	outcomeNotTaken  = "not_taken"
+	outcomeStopped   = "stopped"
+	outcomeGone      = "gone"
+	outcomeUncertain = "uncertain"
+)
+
+// unknownFieldSeal reports today's answer to a field the gateway does not
+// know, for seal: 400 with error.code bad_request and error.param seal.
+func unknownFieldSeal(reply *sealedReply) bool {
+	document, err := sealedfmt.ReadAnswer(reply.body, maxSealedAnswerBytes)
+	if err != nil {
+		return false
+	}
+	code, _ := sealedfmt.ErrorCode(document)
+	param, _ := sealedfmt.ErrorParam(document)
+	return code == "bad_request" && param == "seal"
+}
+
+// classifyCreate is what one answer to a create says, by step 4's table.
+func classifyCreate(reply *sealedReply, view batchView) createOutcome {
+	if reply == nil {
+		return createOutcome{kind: outcomeUncertain, reason: "no_answer", detail: "no answer"}
+	}
+	switch status := reply.status; {
+	case status == http.StatusOK || status == http.StatusAccepted:
+		receipt, err := sealedfmt.CheckCreateReply(reply.body, view.batch, view.signingKey)
+		if err != nil {
+			return createOutcome{kind: outcomeUncertain, reason: "receipt_unverified",
+				detail: "a " + strconv.Itoa(status) + " without a receipt that verifies (" + formatReason(err) + ")"}
+		}
+		return createOutcome{kind: outcomeAccepted, receipt: receipt[:]}
+	case status == http.StatusConflict:
+		switch code := reply.code(sealedfmt.MaxRefusalAnswerBytes); code {
+		case "sealing_key_expired":
+			refusal, err := sealedfmt.RefusalFromAnswer(reply.body)
+			if err == nil {
+				var reason string
+				if reason, err = sealedfmt.CheckRefusal(refusal, view.batch, view.signingKey); err == nil {
+					return createOutcome{kind: outcomeRefused, reason: reason, refusal: refusal}
+				}
+			}
+			return createOutcome{kind: outcomeUncertain, reason: "refusal_unverified",
+				detail: "409 sealing_key_expired without a refusal that verifies (" + formatReason(err) + ")"}
+		case "sealing_key_unknown", "":
+			return createOutcome{kind: outcomeUncertain, reason: orWord(code, "conflict"), detail: describe(reply)}
+		default:
+			return createOutcome{kind: outcomeStopped, reason: code, detail: describe(reply)}
+		}
+	case status == http.StatusBadRequest:
+		if len(reply.body) > sealedfmt.MaxRejectedAnswerBytes {
+			return createOutcome{kind: outcomeStopped, reason: "too_large", detail: "400 with an answer over " + strconv.Itoa(sealedfmt.MaxRejectedAnswerBytes) + " bytes"}
+		}
+		code := reply.code(sealedfmt.MaxRejectedAnswerBytes)
+		if code == "sealed_request_rejected" {
+			return createOutcome{kind: outcomeRejected, reason: code}
+		}
+		if code != "sealed_request_invalid" && unknownFieldSeal(reply) {
+			return createOutcome{kind: outcomeNotTaken, reason: "sealed_batches_not_taken"}
+		}
+		return createOutcome{kind: outcomeStopped, reason: orWord(code, "bad_request"), detail: describe(reply)}
+	case status == http.StatusGone:
+		return createOutcome{kind: outcomeGone, reason: orWord(reply.code(maxSealedAnswerBytes), "gone"), detail: describe(reply)}
+	case status == http.StatusTooManyRequests || status >= 500:
+		return createOutcome{kind: outcomeUncertain, reason: orWord(reply.code(maxSealedAnswerBytes), strconv.Itoa(status)),
+			detail: describe(reply), retryAfter: retryAfterOf(reply)}
+	default:
+		return createOutcome{kind: outcomeStopped, reason: orWord(reply.code(maxSealedAnswerBytes), strconv.Itoa(status)), detail: describe(reply)}
+	}
+}
+
+func orWord(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+const sealedMayExist = "The batch may exist and may be running. The job file is kept as it is with the stored body: " +
+	"send it again with Resend (the same bytes), refresh it, or seal the requests again with Replaces " +
+	"(then a second batch may run and be charged beside the first)."
+
+// send sends the stored body until the create is accepted, refused, rejected,
+// or the caller's time is up. It never seals anything. fresh says that this
+// call sealed the body, so that its first attempt is the first time the body
+// is sent at all.
+func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body []byte, deadline time.Time, external *ExternalResultKey, fresh bool) (jobFile, error) {
+	view, err := viewOf(job)
+	if err != nil {
+		return jobFile{}, err
+	}
+	pause := sealedFirstPause
+	for attempt := 1; ; attempt++ {
+		reply, sendErr := r.exchange(ctx, http.MethodPost, batchesPath, nil, body, maxSealedAnswerBytes)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return jobFile{}, createError(SealedOutcomeUncertain, "canceled", "the create was stopped before its outcome was known. "+sealedMayExist, path, statusOf(reply), ctxErr)
+		}
+		if sendErr != nil {
+			reply = nil
+		}
+		outcome := classifyCreate(reply, view)
+		switch outcome.kind {
+		case outcomeAccepted:
+			return r.accept(path, job, outcome.receipt)
+		case outcomeRefused:
+			if found := r.evidence(ctx, view); found != nil {
+				return r.accept(path, job, found.receipt)
+			}
+			current, err := r.current(path, job)
+			if err != nil {
+				return jobFile{}, err
+			}
+			if current.State == SealedStateAccepted {
+				return current, nil // another process holds what the epoch signed: it stays
+			}
+			if err := saveJob(path, current.refused(outcome.refusal)); err != nil {
+				return jobFile{}, err
+			}
+			refused := createError(SealedOutcomeRefused, "sealing_key_expired",
+				"an instance that holds the sealing key refused the batch, under its signature ("+outcome.reason+"), and a read of the batch by its id found nothing that the epoch signed. The SDK stops and does not seal again. The batch may exist all the same if an earlier attempt got through. "+sealedMayExist,
+				path, http.StatusConflict, nil)
+			refused.RefusalReason = outcome.reason
+			return jobFile{}, refused
+		case outcomeRejected:
+			return jobFile{}, rejected(reply, view, job, path, external)
+		case outcomeNotTaken:
+			return jobFile{}, notTaken(path, fresh && attempt == 1)
+		case outcomeStopped, outcomeGone:
+			return jobFile{}, stopped(outcome, reply, path)
+		}
+		wait := pauseFor(outcome.retryAfter, pause)
+		pause = min(pause*2, sealedLastPause)
+		if r.now().Add(wait).After(deadline) {
+			return jobFile{}, createError(SealedOutcomeUncertain, outcome.reason,
+				"the outcome of the create is not known: the last answer was "+outcome.detail+", and the time allowed is over. "+sealedMayExist,
+				path, statusOf(reply), sendErr)
+		}
+		if err := r.sleep(ctx, wait); err != nil {
+			return jobFile{}, createError(SealedOutcomeUncertain, "canceled", "the create was stopped before its outcome was known. "+sealedMayExist, path, statusOf(reply), err)
+		}
+	}
+}
+
+// notTaken: an instance answered the create's seal block as an unknown
+// field. Nothing was created only when this was the first time the body was
+// sent at all: after an attempt whose answer was lost, another instance (one
+// that takes sealed batches, during their rollout) may have taken it.
+func notTaken(path string, firstSending bool) error {
+	if firstSending {
+		return createError(SealedOutcomeNotTaken, "sealed_batches_not_taken",
+			"the gateway does not take sealed batches yet: it answered the create's seal block as an unknown field. Nothing was created; the job file and the stored body it wrote are harmless and can be removed.",
+			path, http.StatusBadRequest, nil)
+	}
+	return createError(SealedOutcomeUncertain, "sealed_batches_not_taken",
+		"an instance of the gateway answered the create's seal block as an unknown field: it does not take sealed batches yet. This body was sent before without an answer that settled it, so another instance may have taken it. "+sealedMayExist,
+		path, http.StatusBadRequest, nil)
+}
+
+// stopped: the gateway said no, and sending the same body again would not
+// help now. After an answer about a key, an access, a route or a size limit
+// on the way, the same bytes may go through later.
+func stopped(outcome createOutcome, reply *sealedReply, path string) error {
+	status := statusOf(reply)
+	hint := ""
+	if outcome.reason == "sealing_key_lost" {
+		hint = " For a lost key, PartialResults fetches the answers that exist."
+	}
+	again := "sending the same body again would not help, and the SDK does not seal again by itself."
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge:
+		again = "sending the same body again now would not help, and the SDK does not seal again by itself. The job file and the stored body are kept: once that is put right, Resend sends the same bytes again."
+	}
+	kind := SealedOutcomeStopped
+	if outcome.kind == outcomeGone {
+		kind = SealedOutcomeGone
+	}
+	return createError(kind, outcome.reason, "the gateway said no ("+outcome.detail+"); "+again+hint+" The answer is not signed, so it proves nothing about the batch.", path, status, nil)
+}
+
+// rejected: the gateway found a request not valid. The detail is shown only
+// when its signature verifies and it opens; otherwise the answer could not be
+// checked. Either way nothing is sealed again.
+func rejected(reply *sealedReply, view batchView, job jobFile, path string, external *ExternalResultKey) error {
+	unchecked := func(err error) error {
+		reason := formatReason(err)
+		var sealedErr *SealedBatchError
+		if errors.As(err, &sealedErr) {
+			reason = sealedErr.Reason
+		}
+		return createError(SealedOutcomeUnchecked, "detail_unverified",
+			"the gateway said a request was not valid, and its answer could not be checked ("+reason+"). The SDK stops and does not seal again.",
+			path, http.StatusBadRequest, err)
+	}
+	detail, err := sealedfmt.DetailFromAnswer(reply.body)
+	if err != nil {
+		return unchecked(err)
+	}
+	key, err := resultKeyOf(job, external)
+	if err != nil {
+		return unchecked(err)
+	}
+	shown, err := sealedfmt.OpenValidationDetail(detail, view.batch, key, view.signingKey)
+	if err != nil {
+		return unchecked(err)
+	}
+	e := createError(SealedOutcomeRejected, "sealed_request_rejected",
+		"request "+strconv.FormatInt(shown.Index, 10)+" is not valid ("+shown.Rule+"): "+shown.Message, path, http.StatusBadRequest, nil)
+	e.Index, e.Rule, e.DetailMessage = shown.Index, shown.Rule, shown.Message
+	return e
+}
+
+// --- reading ------------------------------------------------------------------
+
+// evidenceFound is something the epoch signed for a batch, verified: a
+// receipt, a final summary or an answer.
+type evidenceFound struct {
+	kind    string
+	receipt []byte
+}
+
+// read is one read of the batch with its two headers.
+func (r *sealedRuntime) read(ctx context.Context, view batchView, partial bool) (*sealedReply, error) {
+	path := batchesPath + "/" + view.batch.ID
+	if partial {
+		path += "?partial=1"
+	}
+	return r.exchange(ctx, http.MethodGet, path, view.readHeaders(), nil, 0)
+}
+
+// evidenceIn is a receipt, a final summary or an answer in a read, verified
+// with the key the client holds; no key and no statement is taken from the
+// answer.
+func evidenceIn(reply *sealedReply, view batchView) *evidenceFound {
+	if reply == nil || reply.status != http.StatusOK {
+		return nil
+	}
+	document, err := sealedfmt.ReadAnswer(reply.body, 0)
+	if err != nil {
+		return nil
+	}
+	if _, ok := document["final"]; ok {
+		summary, answers, err := sealedfmt.FinishedParts(document)
+		if err != nil {
+			return nil
+		}
+		if _, _, err := sealedfmt.CheckSummary(summary, view.batch, view.epoch, view.signingKey); err == nil {
+			return &evidenceFound{kind: "summary"}
+		}
+		// No summary that verifies: an answer that verifies on its own
+		// proves it.
+		if len(sealedfmt.CheckPartialAnswers(answers, view.batch, view.signingKey)) > 0 {
+			return &evidenceFound{kind: "answer"}
+		}
+		return nil
+	}
+	receipt, err := sealedfmt.CheckBatchObject(document, view.batch, view.signingKey)
+	if err != nil {
+		return nil
+	}
+	return &evidenceFound{kind: "receipt", receipt: receipt[:]}
+}
+
+// evidence reads the batch by its id once and looks for what its epoch
+// signed.
+func (r *sealedRuntime) evidence(ctx context.Context, view batchView) *evidenceFound {
+	reply, err := r.read(ctx, view, false)
+	if err != nil {
+		return nil
+	}
+	return evidenceIn(reply, view)
+}
+
+// gone is the error of a read that the gateway answered with anything but
+// 200 or an answer that says another try may do better.
+func gone(reply *sealedReply, job jobFile) error {
+	code := reply.code(maxSealedAnswerBytes)
+	switch {
+	case code == "batch_deleted":
+		return readError(SealedOutcomeDeleted, code, "the batch was deleted; its answers are gone", reply.status, nil)
+	case code == "batch_expired":
+		return readError(SealedOutcomeExpired, code, "the answers' 7 days are over; the gateway no longer serves them", reply.status, nil)
+	case code == "sealing_key_lost":
+		return readError(SealedOutcomeKeyLost, code, "the batch's key was lost before it ended, so it was given up; PartialResults fetches the answers it had sealed, which are not the whole job", reply.status, nil)
+	case reply.status == http.StatusNotFound && job.State == SealedStateAccepted:
+		e := readError(SealedOutcomeNotFound, "not_found", "the gateway says it has no such batch, although the job file holds proof, signed by the epoch, that the batch was accepted", reply.status, nil)
+		e.ProofOfAcceptance = true
+		return e
+	case reply.status == http.StatusNotFound:
+		return readError(SealedOutcomeNotFound, "not_found", "the gateway says it has no such batch. A 404 is not signed and proves nothing: whether the batch exists is still not known", reply.status, nil)
+	default:
+		return readError(SealedOutcomeStopped, orWord(code, strconv.Itoa(reply.status)), "the read was answered "+describe(reply), reply.status, nil)
+	}
+}
+
+// rereadable reports an answer after which another read may do better.
+func rereadable(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusBadGateway ||
+		status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+// readAnswering is one read of the batch, read again on 503
+// batch_format_newer, 503 sealing_key_unavailable and their like (another
+// instance answers better), within the time allowed. Anything but a 200 ends
+// it with an error; a 200 is read as an answer of the API.
+func (r *sealedRuntime) readAnswering(ctx context.Context, view batchView, job jobFile, deadline time.Time, partial bool) (*sealedReply, map[string]json.RawMessage, error) {
+	pause := sealedFirstPause
+	for {
+		reply, err := r.read(ctx, view, partial)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, readError(SealedOutcomeUnavailable, "canceled", "the read was stopped", 0, ctxErr)
+		}
+		if err == nil && reply.status == http.StatusOK {
+			document, err := sealedfmt.ReadAnswer(reply.body, 0)
+			if err != nil {
+				return nil, nil, checkError(err)
+			}
+			return reply, document, nil
+		}
+		if err != nil {
+			reply = nil
+		}
+		if reply != nil && !rereadable(reply.status) {
+			return nil, nil, gone(reply, job)
+		}
+		wait := pauseFor(retryAfterOf(reply), pause)
+		pause = min(pause*2, sealedLastPause)
+		if r.now().Add(wait).After(deadline) {
+			return nil, nil, readError(SealedOutcomeUnavailable, "unavailable", "the read gave no usable answer in the time allowed: "+describe(reply), statusOf(reply), err)
+		}
+		if err := r.sleep(ctx, wait); err != nil {
+			return nil, nil, readError(SealedOutcomeUnavailable, "canceled", "the read was stopped", 0, err)
+		}
+	}
+}
+
+func readTimeout(opts *SealedReadOptions) time.Duration {
+	if opts == nil {
+		return DefaultSealedReadTimeout
+	}
+	return orDefault(opts.Timeout, DefaultSealedReadTimeout)
+}
+
+func summaryOf(s sealedfmt.Summary) *SealedBatchSummary {
+	return &SealedBatchSummary{Status: s.Status, Count: s.Count, Completed: s.Completed, Failed: s.Failed,
+		CreatedAt: s.CreatedAt, FinalizedAt: s.FinalizedAt, EndedAt: s.EndedAt,
+		Usage: SealedBatchUsage{PromptTokens: s.Usage.PromptTokens, CompletionTokens: s.Usage.CompletionTokens,
+			CostMicrodollars: s.Usage.CostMicrodollars, IsBYOK: s.Usage.IsBYOK}}
+}
+
+func sealedOpen(b *Batches, jobFile string, opts *SealedOpenOptions) (*SealedBatchJob, error) {
+	var external *ExternalResultKey
+	if opts != nil {
+		external = opts.ResultKey
+	}
+	r := b.sealedRuntime()
+	job, err := readJobFile(jobFile)
+	if err != nil {
+		return nil, err
+	}
+	if external != nil {
+		if _, err := resultKeyOf(job, external); err != nil && job.ResultKey.Seed == nil {
+			return nil, err
+		}
+	}
+	return r.newJob(jobFile, job, external), nil
+}
+
+func sealedState(j *SealedBatchJob) (string, error) {
+	job, err := readJobFile(j.JobFile)
+	if err != nil {
+		return "", err
+	}
+	return job.State, nil
+}
+
+func sealedRefresh(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptions) (*SealedBatchStatus, error) {
+	return j.sealedRuntime().refresh(ctx, j.JobFile, readTimeout(opts))
+}
+
+// refresh reads the job with its two headers: status and counts of a running
+// job (and its receipt, checked, when the job file holds none yet); the
+// summary of a job that has ended, checked.
+func (r *sealedRuntime) refresh(ctx context.Context, path string, timeout time.Duration) (*SealedBatchStatus, error) {
+	job, err := readJobFile(path)
+	if err != nil {
+		return nil, err
+	}
+	view, err := viewOf(job)
+	if err != nil {
+		return nil, err
+	}
+	reply, document, err := r.readAnswering(ctx, view, job, r.now().Add(timeout), false)
+	if err != nil {
+		if job.Replaces == nil {
+			return nil, err
+		}
+		// The new job has no answer of its own; what is known of the one it
+		// replaces is reported all the same, and this job's state is
+		// unchanged.
+		return nil, withReplaced(err, r.replacedReport(ctx, path, *job.Replaces), job)
+	}
+	status := &SealedBatchStatus{ID: job.BatchID}
+	if _, ok := document["final"]; ok {
+		summary, _, err := sealedfmt.FinishedParts(document)
+		if err != nil {
+			return nil, checkError(err)
+		}
+		checked, _, err := sealedfmt.CheckSummary(summary, view.batch, view.epoch, view.signingKey)
+		if err != nil {
+			return nil, checkError(err)
+		}
+		if job, err = r.accept(path, job, nil); err != nil {
+			return nil, err
+		}
+		status.Summary, status.Ended = summaryOf(checked), true
+	} else if _, ok := document["seal"]; ok {
+		if receipt, err := sealedfmt.CheckBatchObject(document, view.batch, view.signingKey); err == nil {
+			status.ReceiptVerified = true
+			if job, err = r.accept(path, job, receipt[:]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if job.Replaces != nil {
+		status.Replaced = r.replacedReport(ctx, path, *job.Replaces)
+	}
+	status.State = job.State
+	if raw, ok := document["status"]; ok && len(raw) > 0 && raw[0] == '"' {
+		_ = json.Unmarshal(raw, &status.Status) //nolint:errcheck,gosec // G104: a JSON string as read; an empty status is none.
+	}
+	if status.Summary != nil {
+		status.Status = status.Summary.Status
+	}
+	if raw, ok := document["request_counts"]; ok && len(raw) > 0 && raw[0] == '{' {
+		_ = json.Unmarshal(raw, &status.RequestCounts) //nolint:errcheck,gosec // G104: counts are shown as given, or not at all.
+	}
+	if retryAfter := retryAfterOf(reply); retryAfter != nil {
+		status.RetryAfter = time.Duration(*retryAfter * float64(time.Second))
+	}
+	return status, nil
+}
+
+// withReplaced adds what a read found of the job this one replaces to the
+// error of this job's read.
+func withReplaced(err error, report *ReplacedBatch, job jobFile) error {
+	var sealedErr *SealedBatchError
+	if !errors.As(err, &sealedErr) {
+		return err
+	}
+	out := *sealedErr
+	out.Replaced = report
+	if report.Accepted {
+		where := "its job file is " + report.JobFile
+		if !report.JobFileFound {
+			where = "its job file (" + report.JobFile + ") cannot be found; it alone opens that batch's answers"
+		}
+		out.Message += ". The batch this job replaces (" + report.BatchID + ") was accepted after all, by something its epoch signed; " +
+			where + ". This job's own state is still " + job.State + "."
+	} else {
+		out.Message += ". Nothing that its epoch signed was found for the batch this job replaces (" + report.BatchID + ")."
+	}
+	return &out
+}
+
+// replacedReport reads the job this one replaces by its id, with its header
+// and enc, and checks what comes back with that job's own result-signing
+// key. Its file stays as it is.
+func (r *sealedRuntime) replacedReport(ctx context.Context, path string, replaces jobReplaces) *ReplacedBatch {
+	report := &ReplacedBatch{BatchID: replaces.BatchID, JobFile: replaces.JobFile}
+	if view, err := newBatchView(replaces.Header, replaces.Enc, replaces.EpochID, replaces.ResultSigningKey); err == nil {
+		if found := r.evidence(ctx, view); found != nil {
+			report.Accepted, report.Evidence = true, found.kind
+		}
+	}
+	candidates := []string{replaces.JobFile}
+	if !filepath.IsAbs(replaces.JobFile) {
+		candidates = append([]string{filepath.Join(filepath.Dir(path), replaces.JobFile)}, candidates...)
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			report.JobFileFound = true
+		}
+	}
+	return report
+}
+
+func sealedWait(ctx context.Context, j *SealedBatchJob, timeout time.Duration) (*SealedBatchStatus, error) {
+	if timeout <= 0 {
+		return nil, requestError("invalid_timeout", "Wait needs a positive time to wait", -1, nil)
+	}
+	return j.sealedRuntime().wait(ctx, j.JobFile, timeout)
+}
+
+// wait reads the job until it has ended, with the pauses the gateway
+// suggests.
+func (r *sealedRuntime) wait(ctx context.Context, path string, timeout time.Duration) (*SealedBatchStatus, error) {
+	deadline := r.now().Add(timeout)
+	pause := sealedWaitFirstPause
+	for {
+		status, err := r.refresh(ctx, path, max(0, deadline.Sub(r.now())))
+		if err != nil {
+			return nil, err
+		}
+		if status.Ended {
+			return status, nil
+		}
+		delay := pause
+		if status.RetryAfter > delay {
+			delay = status.RetryAfter
+		}
+		pause = min(pause*3/2, sealedWaitLastPause)
+		if r.now().Add(delay).After(deadline) {
+			return nil, readError(SealedOutcomeTimeout, "timeout", "the job had not ended when the time allowed was over (its status was "+orWord(status.Status, "unknown")+")", 0, nil)
+		}
+		if err := r.sleep(ctx, delay); err != nil {
+			return nil, readError(SealedOutcomeTimeout, "canceled", "the wait was stopped", 0, err)
+		}
+	}
+}
+
+// resultOf is one opened answer as the caller gets it: custom_id, response
+// and error of today's result object; a member that is missing or null is
+// left empty.
+func resultOf(p sealedfmt.PlacedAnswer, plaintext []byte, partial bool) SealedBatchResult {
+	result := SealedBatchResult{Index: p.Answer.Index, Run: p.Run, Plaintext: plaintext, Partial: partial}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(plaintext, &members) != nil {
+		return result
+	}
+	if raw := members["custom_id"]; len(raw) > 0 && raw[0] == '"' {
+		_ = json.Unmarshal(raw, &result.CustomID) //nolint:errcheck,gosec // G104: a string as read, or none.
+	}
+	for name, target := range map[string]*json.RawMessage{"response": &result.Response, "error": &result.Error} {
+		if raw := members[name]; len(raw) > 0 && string(raw) != "null" {
+			*target = raw
+		}
+	}
+	return result
+}
+
+func sealedResults(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptions, partial bool) iter.Seq2[SealedBatchResult, error] {
+	r := j.sealedRuntime()
+	timeout := readTimeout(opts)
+	return func(yield func(SealedBatchResult, error) bool) {
+		view, key, placed, err := r.checkedAnswers(ctx, j.JobFile, j.resultKey, timeout, partial)
+		if err != nil {
+			yield(SealedBatchResult{}, err)
+			return
+		}
+		for _, p := range placed {
+			plaintext, err := sealedfmt.OpenPlacedAnswer(p, view.batch, key)
+			if err != nil {
+				yield(SealedBatchResult{}, checkError(err))
+				return
+			}
+			if !yield(resultOf(p, plaintext, partial), nil) {
+				return
+			}
+		}
+	}
+}
+
+// checkedAnswers reads the job's answers and makes every check but the
+// opening: for a finished job, checks 1 to 3 over the whole set; for a job
+// given up before it ended (partial), each answer that exists on its own.
+// Nothing is opened here, and the job is accepted once something its epoch
+// signed has verified.
+func (r *sealedRuntime) checkedAnswers(ctx context.Context, path string, external *ExternalResultKey, timeout time.Duration, partial bool) (batchView, hpke.PrivateKey, []sealedfmt.PlacedAnswer, error) {
+	job, err := readJobFile(path)
+	if err != nil {
+		return batchView{}, nil, nil, err
+	}
+	view, err := viewOf(job)
+	if err != nil {
+		return batchView{}, nil, nil, err
+	}
+	key, err := resultKeyOf(job, external)
+	if err != nil {
+		return batchView{}, nil, nil, err
+	}
+	_, document, err := r.readAnswering(ctx, view, job, r.now().Add(timeout), partial)
+	if err != nil {
+		return batchView{}, nil, nil, err
+	}
+	_, ended := document["final"]
+	if partial {
+		if string(document["sealed"]) != "true" {
+			return batchView{}, nil, nil, checkError(sealedfmt.ErrNotSealed)
+		}
+		if ended {
+			return batchView{}, nil, nil, readError(SealedOutcomeNotPartial, "not_partial", "the job ended with its summary; Results gives its whole set of answers", 0, nil)
+		}
+		var elements []json.RawMessage
+		raw := document["results"]
+		if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &elements) != nil {
+			return batchView{}, nil, nil, checkError(sealedfmt.ErrAnswer)
+		}
+		answers := make([][]byte, 0, len(elements))
+		for _, element := range elements {
+			// An element that is not an answer in its form is left out, as
+			// one that does not verify.
+			if answer, err := sealedfmt.RebuildReturnedAnswer(element); err == nil {
+				answers = append(answers, answer)
+			}
+		}
+		placed := sealedfmt.CheckPartialAnswers(answers, view.batch, view.signingKey)
+		if len(placed) > 0 {
+			if _, err := r.accept(path, job, nil); err != nil {
+				return batchView{}, nil, nil, err
+			}
+		}
+		return view, key, placed, nil
+	}
+	if !ended {
+		status := "unknown"
+		if raw := document["status"]; len(raw) > 0 && raw[0] == '"' {
+			var value string
+			if json.Unmarshal(raw, &value) == nil && value != "" {
+				status = value
+			}
+		}
+		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(status)+"); its answers are served once it has", 0, nil)
+	}
+	summary, answers, err := sealedfmt.FinishedParts(document)
+	if err != nil {
+		return batchView{}, nil, nil, checkError(err)
+	}
+	set, err := sealedfmt.CheckAnswers(summary, answers, view.batch, view.epoch, view.signingKey)
+	if err != nil {
+		return batchView{}, nil, nil, checkError(err)
+	}
+	if _, err := r.accept(path, job, nil); err != nil {
+		return batchView{}, nil, nil, err
+	}
+	return view, key, set.Answers, nil
+}
+
+func sealedDelete(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptions) error {
+	return j.sealedRuntime().delete(ctx, j.JobFile, readTimeout(opts))
+}
+
+// delete deletes a finished job's answers on the gateway's side. The job
+// file stays.
+func (r *sealedRuntime) delete(ctx context.Context, path string, timeout time.Duration) error {
+	job, err := readJobFile(path)
+	if err != nil {
+		return err
+	}
+	view, err := viewOf(job)
+	if err != nil {
+		return err
+	}
+	deadline := r.now().Add(timeout)
+	pause := sealedFirstPause
+	for {
+		reply, err := r.exchange(ctx, http.MethodDelete, batchesPath+"/"+view.batch.ID, view.readHeaders(), nil, maxSealedAnswerBytes)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return readError(SealedOutcomeUnavailable, "canceled", "the delete was stopped", 0, ctxErr)
+		}
+		if err != nil {
+			reply = nil
+		}
+		if reply != nil {
+			code := reply.code(maxSealedAnswerBytes)
+			switch {
+			case reply.status == http.StatusOK:
+				return nil
+			case reply.status == http.StatusNotFound:
+				return readError(SealedOutcomeNotDeleted, "not_found", "nothing was deleted: the gateway does not delete batches at this time, or says it has no such batch", reply.status, nil)
+			case reply.status == http.StatusConflict && code == "batch_format_old":
+				return readError(SealedOutcomeFormatOld, code, "this batch is older than deleting and is removed by age", reply.status, nil)
+			case reply.status == http.StatusConflict && code == "batch_not_finished":
+				return readError(SealedOutcomeNotFinished, code, "the job has not ended, or is being finished; only a finished job's answers are deleted", reply.status, nil)
+			case !rereadable(reply.status):
+				return readError(SealedOutcomeStopped, orWord(code, strconv.Itoa(reply.status)), "the delete was answered "+describe(reply), reply.status, nil)
+			}
+		}
+		wait := pauseFor(retryAfterOf(reply), pause)
+		pause = min(pause*2, sealedLastPause)
+		if r.now().Add(wait).After(deadline) {
+			return readError(SealedOutcomeUnavailable, "unavailable", "the delete gave no usable answer in the time allowed: "+describe(reply), statusOf(reply), err)
+		}
+		if err := r.sleep(ctx, wait); err != nil {
+			return readError(SealedOutcomeUnavailable, "canceled", "the delete was stopped", 0, err)
+		}
+	}
+}

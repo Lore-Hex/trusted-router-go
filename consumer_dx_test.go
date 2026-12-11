@@ -81,17 +81,25 @@ func TestReleaseArtifact(t *testing.T) {
 		}
 	}
 	files = append(files, "LICENSE", "README.md", "go.mod", "go.sum")
-	err = filepath.WalkDir("cmd", func(path string, d fs.DirEntry, err error) error {
+	// The command's sources, and the sources of the module's internal
+	// packages, which the root package imports; never their tests or their
+	// test data.
+	for _, dir := range []string{"cmd", "internal"} {
+		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && !strings.HasSuffix(path, "_test.go") {
+				files = append(files, filepath.ToSlash(path))
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		if !d.IsDir() && !strings.HasSuffix(path, "_test.go") {
-			files = append(files, filepath.ToSlash(path))
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	sort.Strings(files)
 	var archive bytes.Buffer

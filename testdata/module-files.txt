@@ -16,6 +16,16 @@ attestation_property_test.go
 attestation_test.go
 azure_snp.go
 azure_snp_test.go
+batches.go
+batches_jobfile.go
+batches_jobfile_test.go
+batches_sealed.go
+batches_sealed_test.go
+batches_standin_test.go
+batches_test.go
+batches_trust.go
+batches_unavailable.go
+batches_unavailable_test.go
 billing.go
 billing_account_test.go
 boundary.go
