@@ -1118,11 +1118,19 @@ func TestAcceptanceProvenByAnAnswerAlone(t *testing.T) {
 	w.uncertain(t, w.request(path))
 	w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
 	held := w.s.job(readJob(t, path).BatchID)
-	// A finished read whose summary does not verify, with an answer that does.
-	read := w.s.finishedRead(held, nil, w.s.summary(held, w.s.epochs["other-epoch"], nil))
 	if err := os.Remove(bodyPathOf(path)); err != nil {
 		t.Fatal(err)
 	}
+	// A finished read in which nothing verifies, neither its summary nor
+	// an answer, proves nothing.
+	other := w.s.epochs["other-epoch"]
+	forged := []json.RawMessage{w.s.answer(held, 0, answerOptions{signer: other}), w.s.answer(held, 1, answerOptions{signer: other}), w.s.answer(held, 2, answerOptions{signer: other})}
+	w.s.queue(&w.s.reads, answerWith(http.StatusOK, w.s.finishedRead(held, forged, w.s.summary(held, other, nil))))
+	if _, err := w.batches().Resend(context.Background(), path, nil); asSealedError(t, err).Reason != "body_missing" {
+		t.Fatalf("a finished read in which nothing verifies: %v", err)
+	}
+	// A finished read whose summary does not verify, with an answer that does.
+	read := w.s.finishedRead(held, nil, w.s.summary(held, other, nil))
 	w.s.queue(&w.s.reads, answerWith(http.StatusOK, read))
 	job, err := w.batches().Resend(context.Background(), path, nil)
 	if err != nil {
@@ -1585,5 +1593,33 @@ func TestARequestTheSDKDoesNotSendStopsTheFlowAtOnce(t *testing.T) {
 	}
 	if readJob(t, path).State != SealedStateSealed || !fileExists(bodyPathOf(path)) {
 		t.Error("the job file and the body are not kept")
+	}
+}
+
+func TestEveryBatchRequestIsSentOnceAndTheFlowDecides(t *testing.T) {
+	// A client with the SDK's own retries: the flow still sees each answer
+	// itself and pauses by its own clock, Retry-After as a floor; the
+	// transport engine does not try again on its own.
+	w := newWorld(t)
+	client, err := NewClient(Options{APIKey: standInAPIKey, BaseURL: w.s.server.URL + "/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &sealedRuntime{client: client, checker: w.checker, now: w.clock.time, sleep: w.clock.sleep}
+	path := w.path("once.sealed.json")
+	job, err := (&Batches{client: client, runtime: r}).Create(context.Background(), w.request(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(w.s.requests())
+	w.s.queue(&w.s.reads, answerWith(503, errorBody("sealing_key_unavailable", nil), "Retry-After", "3"))
+	if _, err := job.Refresh(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if reads := len(w.s.requests()) - before; reads != 2 {
+		t.Errorf("%d reads for one 503 and one answer", reads)
+	}
+	if pauses := w.clock.slept(); !slices.Equal(pauses, []time.Duration{3 * time.Second}) {
+		t.Errorf("the flow paused %v", pauses)
 	}
 }
