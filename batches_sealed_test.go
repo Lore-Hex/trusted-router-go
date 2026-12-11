@@ -1523,3 +1523,67 @@ func TestCreateHoldsOneAnswerOfTheRequestsInMemoryAtATime(t *testing.T) {
 		t.Errorf("the body sent is %.80s", sent)
 	}
 }
+
+// cancelingChecker stops the caller's create while it seals: the job file
+// and the body are written, and the first send never leaves.
+type cancelingChecker struct {
+	inner  *standInChecker
+	cancel context.CancelFunc
+}
+
+func (c *cancelingChecker) ready() error { return nil }
+
+func (c *cancelingChecker) check(envelope []byte, now time.Time, suites []string) (checkedSealingKey, error) {
+	c.cancel()
+	return c.inner.check(envelope, now, suites)
+}
+
+func TestACreateStoppedBeforeItsFirstSendIsSentAgainFromItsBody(t *testing.T) {
+	w := newWorld(t)
+	path := w.path("stopped.sealed.json")
+	ctx, cancel := context.WithCancel(context.Background())
+	r := w.runtime(standInAPIKey)
+	r.checker = &cancelingChecker{inner: w.checker, cancel: cancel}
+	_, err := (&Batches{client: r.client, runtime: r}).Create(ctx, w.request(path))
+	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain || e.Reason != "canceled" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("%+v", e)
+	}
+	if len(w.s.posts()) != 0 || readJob(t, path).State != SealedStateSealed {
+		t.Fatal("a create left, or the job file is not kept")
+	}
+	stored, err := os.ReadFile(bodyPathOf(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new process on the same job file sends the stored bytes, and never
+	// seals.
+	job, err := w.batches().Resend(context.Background(), path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts := w.s.posts(); len(posts) != 1 || !bytes.Equal(posts[0], stored) || w.checker.checks != 1 {
+		t.Errorf("%d creates sent, %d checks", len(posts), w.checker.checks)
+	}
+	if state, _ := job.State(); state != SealedStateAccepted {
+		t.Errorf("the job is %s", state)
+	}
+}
+
+func TestARequestTheSDKDoesNotSendStopsTheFlowAtOnce(t *testing.T) {
+	// The transport engine's gate for private inference wants a verified
+	// connection for a private model; without one, nothing leaves, and the
+	// create stops at once instead of trying again until its time is up.
+	w := newWorld(t)
+	path := w.path("private.sealed.json")
+	req := w.request(path)
+	req.Model = E2EModel
+	_, err := w.batches().Create(context.Background(), req)
+	e := asSealedError(t, err)
+	var attestation *AttestationVerificationError
+	if e.Reason != "not_sent" || !errors.As(err, &attestation) || len(w.s.posts()) != 0 || len(w.clock.slept()) != 0 {
+		t.Fatalf("%+v after %d creates and %d pauses", e, len(w.s.posts()), len(w.clock.slept()))
+	}
+	if readJob(t, path).State != SealedStateSealed || !fileExists(bodyPathOf(path)) {
+		t.Error("the job file and the body are not kept")
+	}
+}

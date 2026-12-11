@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -160,5 +163,92 @@ func TestTheBatchRoutesAreAtTheAPIHostsRoot(t *testing.T) {
 	}
 	if got, _ := unsealedBatchPath("batch_" + strings.Repeat("0", 32)); got != filepath.ToSlash("/api/beta/batches/batch_"+strings.Repeat("0", 32)) {
 		t.Errorf("the path %s", got)
+	}
+}
+
+// TestTheSealWithGivenRandomnessEntryIsNotReleased reads the module's
+// production sources: sealing with given randomness, which the shared vectors
+// need, is in _test.go files only. No production file imports the
+// derandomized ML-KEM of crypto/mlkem/mlkemtest, and no exported function of
+// the batch API or of internal/sealedfmt takes a reader or randomness.
+func TestTheSealWithGivenRandomnessEntryIsNotReleased(t *testing.T) {
+	fset := token.NewFileSet()
+	checked := 0
+	for _, dir := range []string{".", "internal/sealedfmt"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			// Of the root package, the batch API's files: other calls (a
+			// receipt's capture of a stream) take readers of their own.
+			if dir == "." && !strings.HasPrefix(name, "batches") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checked++
+			for _, spec := range file.Imports {
+				if strings.Contains(spec.Path.Value, "mlkemtest") {
+					t.Errorf("%s/%s imports %s", dir, name, spec.Path.Value)
+				}
+			}
+			for _, decl := range file.Decls {
+				function, ok := decl.(*ast.FuncDecl)
+				if !ok || !function.Name.IsExported() {
+					continue
+				}
+				for _, field := range function.Type.Params.List {
+					if selector, ok := field.Type.(*ast.SelectorExpr); ok {
+						if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "io" && selector.Sel.Name == "Reader" {
+							t.Errorf("%s/%s: %s takes an io.Reader", dir, name, function.Name.Name)
+						}
+					}
+					for _, param := range field.Names {
+						lower := strings.ToLower(param.Name)
+						for _, word := range []string{"rand", "ikm", "ephemeral", "entropy"} {
+							if strings.Contains(lower, word) {
+								t.Errorf("%s/%s: %s takes %s", dir, name, function.Name.Name, param.Name)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if checked < 20 {
+		t.Fatalf("only %d production files were read", checked)
+	}
+	// And no production file of the module, whatever its package, imports
+	// the derandomized ML-KEM.
+	err := filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "testdata") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, spec := range file.Imports {
+			if strings.Contains(spec.Path.Value, "mlkemtest") {
+				t.Errorf("%s imports %s", path, spec.Path.Value)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -255,6 +255,21 @@ func describe(reply *sealedReply) string {
 	return strconv.Itoa(reply.status)
 }
 
+// notSent reports a refusal by this SDK before anything was sent: the
+// transport engine's gate for private inference, which wants a verified
+// connection (Options.GatewayPolicy) for a model or a host that asks for one.
+// It is not an answer that was lost, so the flows stop on it at once.
+func notSent(err error) bool {
+	var attestation *AttestationVerificationError
+	return errors.As(err, &attestation)
+}
+
+func notSentError(err error, path string) *SealedBatchError {
+	e := createError(SealedOutcomeStopped, "not_sent", "nothing was sent: "+err.Error(), path, 0, err)
+	e.Kind = SealedErrorRequest
+	return e
+}
+
 func statusOf(reply *sealedReply) int {
 	if reply == nil {
 		return 0
@@ -845,6 +860,9 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 	pause := sealedFirstPause
 	for attempt := 1; ; attempt++ {
 		reply, sendErr := r.exchange(ctx, http.MethodPost, batchesPath, nil, body, maxSealedAnswerBytes)
+		if notSent(sendErr) {
+			return jobFile{}, notSentError(sendErr, path)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return jobFile{}, createError(SealedOutcomeUncertain, "canceled", "the create was stopped before its outcome was known. "+sealedMayExist, path, statusOf(reply), ctxErr)
 		}
@@ -1059,6 +1077,9 @@ func (r *sealedRuntime) readAnswering(ctx context.Context, view batchView, job j
 	pause := sealedFirstPause
 	for {
 		reply, err := r.read(ctx, view, partial)
+		if notSent(err) {
+			return nil, nil, notSentError(err, "")
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, readError(SealedOutcomeUnavailable, "canceled", "the read was stopped", 0, ctxErr)
 		}
@@ -1407,6 +1428,9 @@ func (r *sealedRuntime) delete(ctx context.Context, path string, timeout time.Du
 	pause := sealedFirstPause
 	for {
 		reply, err := r.exchange(ctx, http.MethodDelete, batchesPath+"/"+view.batch.ID, view.readHeaders(), nil, maxSealedAnswerBytes)
+		if notSent(err) {
+			return notSentError(err, path)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return readError(SealedOutcomeUnavailable, "canceled", "the delete was stopped", 0, ctxErr)
 		}
