@@ -465,7 +465,7 @@ func writeReplacingFile(path string, data []byte) error {
 	return nil
 }
 
-// removeFile removes a file that may be gone already.
+// removeFile removes a private temporary file that may be gone already.
 func removeFile(path string) {
 	if err := os.Remove(path); err == nil {
 		syncDirectory(filepath.Dir(path))
@@ -805,9 +805,34 @@ func decodeReplaces(raw json.RawMessage) (*jobReplaces, error) {
 	return &r, nil
 }
 
+// openRegular checks the file name and the opened file against each other.
+func openRegular(path string) (*os.File, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fs.ErrInvalid
+	}
+	file, err := os.Open(path) //nolint:gosec // G304: the caller's own file, checked against its open handle.
+	if err != nil {
+		return nil, err
+	}
+	after, err := file.Stat()
+	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() {
+		_ = file.Close() //nolint:errcheck,gosec // G104: preserve the read error.
+		return nil, fs.ErrInvalid
+	}
+	return file, nil
+}
+
 // readJobFile reads the job file at path. A refusal names the file.
 func readJobFile(path string) (jobFile, error) {
-	file, err := os.Open(path) //nolint:gosec // G304: the caller's own job file.
+	return readJobMatching(path, "")
+}
+
+func readJobMatching(path, expectedID string) (jobFile, error) {
+	file, err := openRegular(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return jobFile{}, jobFileError("job_file_missing", "no job file at "+filepath.Base(path), path, err)
@@ -820,6 +845,12 @@ func readJobFile(path string) (jobFile, error) {
 		return jobFile{}, jobFileError("job_file_unreadable", "the job file "+filepath.Base(path)+" cannot be read", path, err)
 	}
 	j, err := decodeJobFile(raw)
+	if err == nil && expectedID != "" && j.BatchID != expectedID {
+		return jobFile{}, jobFileError("job_file_changed", filepath.Base(path)+" now holds another batch", path, nil)
+	}
+	if err == nil && j.Body != "" && j.Body != bodyFileName(path) {
+		err = refusedJobFile("body must name the companion of this job file")
+	}
 	if err != nil {
 		var sealedErr *SealedBatchError
 		if errors.As(err, &sealedErr) {

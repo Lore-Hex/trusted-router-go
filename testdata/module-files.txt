@@ -20,6 +20,9 @@ batches.go
 batches_document.go
 batches_jobfile.go
 batches_jobfile_test.go
+batches_lock_other.go
+batches_lock_unix.go
+batches_recovery_test.go
 batches_sealed.go
 batches_sealed_test.go
 batches_standin_test.go

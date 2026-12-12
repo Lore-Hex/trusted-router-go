@@ -195,6 +195,7 @@ type SealedBatchJob struct {
 	// ResultSuite is the result key's HPKE suite.
 	ResultSuite string
 
+	openedID  string
 	client    *Client
 	resultKey *ExternalResultKey
 	runtime   *sealedRuntime
@@ -220,6 +221,9 @@ type SealedBatchStatus struct {
 	// ReceiptVerified reports that the read of a running job carried a
 	// receipt that verified.
 	ReceiptVerified bool
+	// ReceiptReason describes a supplied running receipt that failed
+	// verification. It is empty when no receipt was given or it verified.
+	ReceiptReason string
 	// Replaced is what a read found of the batch this job replaces, for a
 	// job made by sealing the requests of another job again; nil otherwise.
 	Replaced *ReplacedBatch
@@ -405,6 +409,8 @@ type SealedBatchError struct {
 	// ProofOfAcceptance reports, for a read, that the job file holds proof
 	// that the epoch accepted the batch.
 	ProofOfAcceptance bool
+	// JobState is this job's state when reporting its predecessor.
+	JobState string
 	// Replaced is, for a job made by sealing again, what a read found of the
 	// batch it replaces.
 	Replaced *ReplacedBatch

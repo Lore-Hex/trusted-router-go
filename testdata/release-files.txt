@@ -6,6 +6,8 @@ azure_snp.go
 batches.go
 batches_document.go
 batches_jobfile.go
+batches_lock_other.go
+batches_lock_unix.go
 batches_sealed.go
 batches_trust.go
 batches_unavailable.go

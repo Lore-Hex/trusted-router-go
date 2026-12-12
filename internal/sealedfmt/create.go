@@ -383,27 +383,74 @@ func WriteCreate(write func([]byte) error, endpoint, model string, block SealBlo
 		return err
 	}
 	for i, plaintext := range plaintexts {
-		aad, err := ItemAAD(int64(i))
-		if err != nil {
-			return err
-		}
-		ciphertext, err := sender.Seal(aad, plaintext)
-		if err != nil {
-			return ErrValue
-		}
-		if len(ciphertext) != len(plaintext)+SealTagBytes {
-			return ErrValue
-		}
-		element, err := EncodeSealedRequest(ciphertext)
-		if err != nil {
-			return err
-		}
-		if i > 0 {
-			element = append([]byte{','}, element...)
-		}
-		if err := write(element); err != nil {
+		if err := writeItem(write, sender, i, plaintext); err != nil {
 			return err
 		}
 	}
 	return write([]byte(createSuffix))
+}
+
+// WriteCreateItems consumes one plaintext at a time. The caller writes
+// into a private temporary file and publishes it only after success.
+// Each next call transfers its bytes to this function for clearing.
+func WriteCreateItems(write func([]byte) error, endpoint, model string, block SealBlock, pool []byte, sender ItemSealer, next func(int) ([]byte, error)) error {
+	if sender == nil || write == nil || next == nil {
+		return ErrValue
+	}
+	if block.Count < 1 || block.Count > MaxRequests {
+		return ErrCount
+	}
+	prefix, err := createPrefix(endpoint, model, block, pool)
+	if err != nil {
+		return err
+	}
+	if err := write(prefix); err != nil {
+		return err
+	}
+	size := len(prefix) + len(createSuffix)
+	for i := 0; i < int(block.Count); i++ {
+		plaintext, err := next(i)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			size++
+		}
+		size += SealedRequestSize(len(plaintext))
+		if len(plaintext) > MaxCreateBytes || size > MaxCreateBytes {
+			clear(plaintext)
+			return &CreateSizeError{Fit: i, Count: int(block.Count)}
+		}
+		err = writeItem(write, sender, i, plaintext)
+		clear(plaintext)
+		if err != nil {
+			return err
+		}
+	}
+	return write([]byte(createSuffix))
+}
+
+func writeItem(write func([]byte) error, sender ItemSealer, i int, plaintext []byte) error {
+	aad, err := ItemAAD(int64(i))
+	if err != nil {
+		return err
+	}
+	ciphertext, err := sender.Seal(aad, plaintext)
+	if err != nil {
+		return ErrValue
+	}
+	if len(ciphertext) != len(plaintext)+SealTagBytes {
+		return ErrValue
+	}
+	element, err := EncodeSealedRequest(ciphertext)
+	if err != nil {
+		return err
+	}
+	if i > 0 {
+		element = append([]byte{','}, element...)
+	}
+	if err := write(element); err != nil {
+		return err
+	}
+	return nil
 }

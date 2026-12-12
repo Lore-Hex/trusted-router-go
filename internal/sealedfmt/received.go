@@ -255,6 +255,25 @@ func ReadResponseParts(body []byte) (summary []byte, answers [][]byte, err error
 	return FinishedParts(document)
 }
 
+// RebuildSummary checks a final object independently of the returned
+// answers. A malformed answer cannot hide a signed summary.
+func RebuildSummary(document map[string]json.RawMessage) ([]byte, error) {
+	if string(document["sealed"]) != "true" {
+		return nil, ErrNotSealed
+	}
+	if !startsWith(document["final"], '{') {
+		return nil, ErrAnswer
+	}
+	summary, err := rebuild(document["final"], summaryShape())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := parseSummaryForm(summary); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
 // RebuildReturnedAnswer writes one element of a read's results again in the
 // one spelling of an answer as returned, and checks its form.
 func RebuildReturnedAnswer(raw json.RawMessage) ([]byte, error) {

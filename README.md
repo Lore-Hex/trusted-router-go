@@ -364,8 +364,12 @@ for byte; the SDK never seals the same requests a second time by itself.
 `Resend` sends the stored body again from a later process, and
 `SealedBatchRequest.Replaces` seals the requests again only on your word,
 knowing that a second batch may then run and be charged beside the first.
-A job already marked accepted cannot be replaced. Private models require
-a verified connection for sealed and unsealed creates.
+Keep each job and its companion in a private directory. On Linux, macOS
+and BSD systems the SDK locks that directory briefly during updates.
+A concurrent update can return `job_file_busy`. On other systems use one
+writer process per directory. A job already marked accepted cannot be
+replaced. Private models require a verified connection for sealed and
+unsealed creates.
 
 `Results` checks the summary and every answer before yielding results in
 request order. For a job whose key was lost, `PartialResults` yields the

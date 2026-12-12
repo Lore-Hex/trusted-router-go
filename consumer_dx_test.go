@@ -89,7 +89,7 @@ func TestReleaseArtifact(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() && d.Name() == "testdata" {
+			if dir == "internal" && d.IsDir() && d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			if !d.IsDir() && !strings.HasSuffix(path, "_test.go") {
