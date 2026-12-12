@@ -265,6 +265,10 @@ func TestScratchConsumer(t *testing.T) {
 	if !bytes.Contains(out, []byte("PASS: ExampleClient_ChatCompletions")) {
 		t.Fatalf("example did not run: %s", out)
 	}
+	// With a relocated Go 1.26 toolchain, go doc's package lookup needs
+	// the toolchain root to resolve the consumer's replace directive
+	// without looking up the full module graph offline.
+	t.Setenv("GOROOT", strings.TrimSpace(string(dxCommand(t, dir, "go", "env", "GOROOT"))))
 	out = dxCommand(t, dir, "go", "doc", modulePath+".Client.ChatCompletions")
 	if !bytes.Contains(out, []byte("ChatCompletions collects")) {
 		t.Fatalf("consumer docs absent: %s", out)
