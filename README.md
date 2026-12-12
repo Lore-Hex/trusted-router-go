@@ -364,9 +364,15 @@ for byte; the SDK never seals the same requests a second time by itself.
 `Resend` sends the stored body again from a later process, and
 `SealedBatchRequest.Replaces` seals the requests again only on your word,
 knowing that a second batch may then run and be charged beside the first.
-Results come only after the summary and every answer have been checked, in
-request order; `PartialResults` gives the verified answers of a job whose
-key was lost, never as the whole job.
+A job already marked accepted cannot be replaced. Private models require
+a verified connection for sealed and unsealed creates.
+
+`Results` checks the summary and every answer before yielding results in
+request order. For a job whose key was lost, `PartialResults` yields the
+answers it can verify and open, each marked partial. It then yields an
+error for each failed answer. Read to the end to collect every report.
+`SealedBatchError.PartialPosition` gives the position in the returned
+list, even when the answer has no usable index.
 
 The SDK seals with the X-Wing suite (ML-KEM-768 with X25519) when the gateway
 offers it, and with X25519 otherwise; a batch sealed with X25519 loses the

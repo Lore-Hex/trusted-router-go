@@ -327,6 +327,32 @@ func CheckFinished(summary []byte, answers [][]byte, batch Batch, epoch EpochID,
 	return opened, nil
 }
 
+// CheckPartialAnswer checks one answer in its stored spelling, without a
+// final summary. Its signature must bind its own run and the job's batch id,
+// header hash and count.
+func CheckPartialAnswer(raw []byte, batch Batch, signingKey ed25519.PublicKey) (PlacedAnswer, error) {
+	if !batch.Header.valid() {
+		return PlacedAnswer{}, ErrValue
+	}
+	a, err := ParseReturnedAnswer(raw)
+	if err != nil {
+		return PlacedAnswer{}, refuse(2, -1, ErrSpelling)
+	}
+	if a.Index >= batch.Header.Count {
+		return PlacedAnswer{}, refuse(2, a.Index, ErrAnswerSet)
+	}
+	if (a.Run == "") == (batch.Header.Pool != nil) {
+		return PlacedAnswer{}, refuse(3, a.Index, ErrRun)
+	}
+	if size, _ := EncSize(batch.Header.ResultSuite); len(a.Enc) != size {
+		return PlacedAnswer{}, refuse(3, a.Index, ErrEncLength)
+	}
+	if err := VerifyAnswer(signingKey, a, batch.ID, batch.HeaderHash, batch.Header.Count, a.Run); err != nil {
+		return PlacedAnswer{}, refuse(3, a.Index, err)
+	}
+	return PlacedAnswer{Answer: a, Run: a.Run}, nil
+}
+
 // CheckPartialAnswers checks the answers of a job that was given up before
 // it ended, each on its own: there is no summary, so for a Pool job each
 // answer's own run is the one its signature must bind, and of several for an
@@ -340,20 +366,14 @@ func CheckPartialAnswers(answers [][]byte, batch Batch, signingKey ed25519.Publi
 	if !batch.Header.valid() {
 		return nil
 	}
-	count := batch.Header.Count
-	pool := batch.Header.Pool != nil
-	encSize, _ := EncSize(batch.Header.ResultSuite)
 	chosen := map[int64]PlacedAnswer{}
 	for _, raw := range answers {
-		a, err := ParseReturnedAnswer(raw)
-		if err != nil || a.Index >= count {
+		p, err := CheckPartialAnswer(raw, batch, signingKey)
+		if err != nil {
 			continue
 		}
-		if _, taken := chosen[a.Index]; taken || (a.Run == "") == pool || len(a.Enc) != encSize {
-			continue
-		}
-		if VerifyAnswer(signingKey, a, batch.ID, batch.HeaderHash, count, a.Run) == nil {
-			chosen[a.Index] = PlacedAnswer{Answer: a, Run: a.Run}
+		if _, taken := chosen[p.Answer.Index]; !taken {
+			chosen[p.Answer.Index] = p
 		}
 	}
 	out := make([]PlacedAnswer, 0, len(chosen))

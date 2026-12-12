@@ -4,6 +4,7 @@ account.go
 attestation.go
 azure_snp.go
 batches.go
+batches_document.go
 batches_jobfile.go
 batches_sealed.go
 batches_trust.go

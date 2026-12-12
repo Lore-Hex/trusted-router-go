@@ -134,7 +134,8 @@ type SealedBatchRequest struct {
 	// Replaces names the job file of a batch whose requests these are,
 	// sealed again on the caller's word. A second batch may then run and be
 	// charged beside the first; the new job file names the one it replaces,
-	// and Refresh and Wait keep looking for it.
+	// and Refresh and Wait keep looking for it. A job known to be accepted
+	// cannot be replaced.
 	Replaces string
 	// Timeout bounds how long a create whose outcome is not known is sent
 	// again; zero means DefaultSealedCreateTimeout.
@@ -390,6 +391,9 @@ type SealedBatchError struct {
 	// Index is the position of the request or answer concerned, -1 when
 	// there is none.
 	Index int64
+	// PartialPosition is the zero-based position in the returned list for
+	// an individual PartialResults error. A nil pointer means no position.
+	PartialPosition *int
 	// RefusalReason is, for a refused create, the reason the signed
 	// refusal gives.
 	RefusalReason string
@@ -477,7 +481,9 @@ func (j *SealedBatchJob) Results(ctx context.Context, opts *SealedReadOptions) i
 
 // PartialResults yields, for a job that was given up before it ended (its key
 // was lost), the answers that exist, each verified on its own, in index
-// order. It is never the whole job, and each result says so.
+// order. It is never the whole job, and each result says so. After the
+// results, it yields an error for each answer that could not be checked or
+// opened. Each error names the answer's position in the list the API sent.
 func (j *SealedBatchJob) PartialResults(ctx context.Context, opts *SealedReadOptions) iter.Seq2[SealedBatchResult, error] {
 	return sealedResults(ctx, j, opts, true)
 }

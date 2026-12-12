@@ -455,3 +455,10 @@ func binary64Integer(raw json.RawMessage) (int64, bool) {
 		return int64(value), true
 	}
 }
+
+// JobInteger reads a number from a parsed job file by its binary64 value,
+// in the range 0 to 2^53.
+func JobInteger(raw json.RawMessage) (int64, bool) {
+	value, ok := binary64Integer(raw)
+	return value, ok && validInteger(value)
+}

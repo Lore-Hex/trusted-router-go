@@ -143,8 +143,8 @@ func checkNoDuplicates(raw []byte) error {
 
 // StrictMembers reads one JSON object, in valid UTF-8, in which no object
 // gives a member twice at any depth, and returns its members by their names
-// as decoded. It is for what a client keeps itself (a sealed job file), which
-// it reads as strictly as it writes it.
+// as decoded. The key document embedded in a sealed job file uses this
+// rule. The job file around it uses the last of a repeated member.
 func StrictMembers(raw []byte) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(raw) {
 		return nil, ErrNotUTF8

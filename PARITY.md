@@ -272,9 +272,8 @@ mutate a request after the SDK's final header scrub.
 
 ## Python `batches.py` (sealed batches, a preview)
 
-The calls of the gateway's sealed batches step 4 in Go's style. The flows,
-the job file's layout and bytes, and the decisions the Python SDK took are
-the same; a job file written by one SDK is read by the other.
+These preview calls follow step 4 of the sealed batch design. The job file
+uses the shared test vectors. Cross-SDK checks are still pending.
 
 | Python symbol | Go symbol | Notes |
 | --- | --- | --- |

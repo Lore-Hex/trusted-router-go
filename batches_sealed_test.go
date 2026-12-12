@@ -505,6 +505,34 @@ func TestARefusalSignedByAnotherKeyIsUncertain(t *testing.T) {
 	}
 }
 
+func TestRefusalMustMatchTheSavedEpochAndSignature(t *testing.T) {
+	j := vectorJob(t)
+	view, err := viewOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochs := loadStandInEpochs(t)
+	other := epochs["other-epoch"]
+	held := &standInJob{batch: view.batch, epoch: epochs["epoch"]}
+	refusal := (&standIn{}).refusal(held, "seal_window_closed", nil)
+	for name, raw := range map[string][]byte{
+		"wrong epoch":     bytes.Replace(refusal, []byte(j.Epoch.ID), []byte(other.id.String()), 1),
+		"wrong signature": (&standIn{}).refusal(held, "seal_window_closed", other),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := []byte(`{"error":{"code":"sealing_key_expired","refusal":` + string(raw) + `}}`)
+			outcome := classifyCreate(&sealedReply{status: http.StatusConflict, body: body}, view)
+			if outcome.kind != outcomeUncertain || outcome.reason != "refusal_unverified" {
+				t.Fatal("unexpected refusal outcome")
+			}
+			_, err := decodeJobFile(encodeJobFile(j.refused(raw)))
+			if asSealedError(t, err).Reason != "job_file_refusal" {
+				t.Fatalf("unexpected saved refusal outcome: %v", err)
+			}
+		})
+	}
+}
+
 func TestAValidationErrorIsShownOnlyWhenItVerifiesAndOpens(t *testing.T) {
 	plaintext := []byte(`{"index":1,"rule":"duplicate_custom_id","message":"custom_id \"b\" is used twice"}`)
 	rejectWith := func(w *world, make func(job *standInJob) json.RawMessage) standInAnswer {
@@ -739,6 +767,19 @@ func (c *appearingChecker) check(envelope []byte, now time.Time, suites []string
 		return checkedSealingKey{}, err
 	}
 	return c.inner.check(envelope, now, suites)
+}
+
+func TestAnAcceptedJobCannotBeReplaced(t *testing.T) {
+	w := newWorld(t)
+	first, second := w.path("first.sealed.json"), w.path("second.sealed.json")
+	mustCreate(t, w, first)
+	before := len(w.s.requests())
+	req := w.request(second)
+	req.Replaces = first
+	_, err := w.batches().Create(context.Background(), req)
+	if e := asSealedError(t, err); e.Reason != "already_accepted" || e.JobFile != first || len(w.s.requests()) != before || fileExists(second) || fileExists(bodyPathOf(second)) {
+		t.Fatal("the accepted job was not refused before writing or sending")
+	}
 }
 
 func TestSealingAgainNamesTheJobItReplacesAndKeepsLooking(t *testing.T) {
@@ -1029,15 +1070,41 @@ func TestPartialResultsAreVerifiedAndNeverTheWhole(t *testing.T) {
 		json.RawMessage(`{"index":"1"}`),
 		w.s.answer(held, 0, answerOptions{}),
 	}
-	read, _ := json.Marshal(map[string]any{"id": held.batch.ID, "sealed": true, "results": answers})
+	read, _ := json.Marshal(map[string]any{"id": held.batch.ID, "sealed": true, "partial": true, "results": answers})
 	w.s.queue(&w.s.reads, answerWith(http.StatusOK, read))
 	job, err := w.batches().Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := collect(job.PartialResults(context.Background(), nil))
-	if err != nil || len(results) != 2 || results[0].Index != 0 || results[1].Index != 2 || !results[0].Partial || results[0].CustomID != "a" {
-		t.Fatalf("%+v %v", results, err)
+	var results []SealedBatchResult
+	var reports []*SealedBatchError
+	for result, err := range job.PartialResults(context.Background(), nil) {
+		if err != nil {
+			reports = append(reports, asSealedError(t, err))
+			continue
+		}
+		if len(reports) != 0 {
+			t.Error("a partial result arrived after an error")
+		}
+		results = append(results, result)
+	}
+	if len(results) != 2 || results[0].Index != 0 || results[1].Index != 2 || !results[0].Partial || results[0].CustomID != "a" {
+		t.Fatalf("%+v", results)
+	}
+	if len(reports) != 4 {
+		t.Fatalf("reported %d of 4 invalid answers", len(reports))
+	}
+	for i, want := range []struct {
+		index  int64
+		check  int
+		reason string
+	}{
+		{0, 3, "answer_signature"}, {0, 3, "answer_run"}, {5, 2, "answer_index"}, {-1, 2, "answer_spelling"},
+	} {
+		e := reports[i]
+		if e.Kind != SealedErrorCheck || e.PartialPosition == nil || *e.PartialPosition != i+1 || e.Index != want.index || e.Check != want.check || e.Reason != want.reason {
+			t.Errorf("report %d: %+v", i, e)
+		}
 	}
 	var query string
 	for _, r := range w.s.requests() {
@@ -1050,6 +1117,16 @@ func TestPartialResultsAreVerifiedAndNeverTheWhole(t *testing.T) {
 	}
 	if readJob(t, path).State != SealedStateAccepted {
 		t.Error("an answer that verified did not make the job accepted")
+	}
+	wrongID := bytes.Replace(read, []byte(held.batch.ID), []byte("other"), 1)
+	w.s.queue(&w.s.reads, answerWith(http.StatusOK, wrongID))
+	if _, err := collect(job.PartialResults(context.Background(), nil)); asSealedError(t, err).Reason != "batch_id" {
+		t.Errorf("a partial read of another batch: %v", err)
+	}
+	missingFlag := bytes.Replace(read, []byte(`"partial":true,`), nil, 1)
+	w.s.queue(&w.s.reads, answerWith(http.StatusOK, missingFlag))
+	if _, err := collect(job.PartialResults(context.Background(), nil)); asSealedError(t, err).Reason != "not_the_answer" {
+		t.Errorf("a read without the partial flag: %v", err)
 	}
 	// The whole job is never given as partial, and a partial read is never
 	// given by Results.
@@ -1621,5 +1698,48 @@ func TestEveryBatchRequestIsSentOnceAndTheFlowDecides(t *testing.T) {
 	}
 	if pauses := w.clock.slept(); !slices.Equal(pauses, []time.Duration{3 * time.Second}) {
 		t.Errorf("the flow paused %v", pauses)
+	}
+}
+
+func TestPartialReadReportsAnOpeningFailureAndKeepsChecking(t *testing.T) {
+	w := newWorld(t)
+	path := w.path("partial-open.sealed.json")
+	job := mustCreate(t, w, path)
+	held := w.s.job(job.ID)
+	another, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []json.RawMessage{
+		w.s.answer(held, 0, answerOptions{sealTo: another.PublicKey().Bytes()}),
+		w.s.answer(held, 1, answerOptions{}),
+		w.s.answer(held, 0, answerOptions{}),
+		w.s.answer(held, 1, answerOptions{signer: w.s.epochs["other-epoch"]}),
+	}
+	raw, err := json.Marshal(map[string]any{"sealed": true, "partial": true, "id": job.ID, "results": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.s.queue(&w.s.reads, answerWith(http.StatusOK, raw))
+	var results []int64
+	var reports []*SealedBatchError
+	for result, err := range job.PartialResults(context.Background(), nil) {
+		if err != nil {
+			reports = append(reports, asSealedError(t, err))
+		} else {
+			results = append(results, result.Index)
+		}
+	}
+	if !slices.Equal(results, []int64{0, 1}) || len(reports) != 2 {
+		t.Fatalf("got indices %v and %d reports", results, len(reports))
+	}
+	for i, want := range []struct {
+		position, check int
+		reason          string
+	}{{0, 4, "answer_open"}, {3, 3, "answer_signature"}} {
+		got := reports[i]
+		if got.PartialPosition == nil || *got.PartialPosition != want.position || got.Check != want.check || got.Reason != want.reason {
+			t.Errorf("report %d is %+v", i, got)
+		}
 	}
 }

@@ -17,6 +17,7 @@ attestation_test.go
 azure_snp.go
 azure_snp_test.go
 batches.go
+batches_document.go
 batches_jobfile.go
 batches_jobfile_test.go
 batches_sealed.go

@@ -128,6 +128,7 @@ type jobFile struct {
 // the body file is no longer named, and a receipt it holds already stays.
 func (j jobFile) accepted(receipt []byte) jobFile {
 	j.State = SealedStateAccepted
+	j.Refusal = nil
 	j.Body = ""
 	if receipt != nil {
 		j.Receipt = slices.Clone(receipt)
@@ -237,7 +238,7 @@ func (w *jsonWriter) object(name string) {
 }
 
 // encodeJobFile writes the job file: compact JSON in ASCII, the members in
-// the order of the design's layout, and a new line.
+// the order of the design's layout, with no trailing white space.
 func encodeJobFile(j jobFile) []byte {
 	w := &jsonWriter{}
 	w.open()
@@ -304,7 +305,7 @@ func encodeJobFile(j jobFile) []byte {
 		w.out = append(w.out, ']')
 	}
 	w.close()
-	return append(w.out, '\n')
+	return w.out
 }
 
 // jobFileBytes returns the job file's bytes, read back before they are
@@ -483,11 +484,12 @@ func refusedJobFile(message string) error {
 }
 
 // jobObject reads a JSON object of the job file with exactly the required
-// members and some of the optional ones.
+// members and some of the optional ones. As in an API answer, the last
+// value of a repeated name counts, including in nested objects.
 func jobObject(raw json.RawMessage, what string, required, optional []string) (map[string]json.RawMessage, error) {
-	members, err := sealedfmt.StrictMembers(raw)
+	members, err := sealedfmt.ReadAnswer(raw, 0)
 	if err != nil {
-		return nil, refusedJobFile(what + " must be an object that gives no member twice")
+		return nil, refusedJobFile(what + " must be an object")
 	}
 	for _, name := range required {
 		if _, ok := members[name]; !ok {
@@ -511,14 +513,10 @@ func jobString(raw json.RawMessage, what string) (string, error) {
 	return value, nil
 }
 
-// jobInteger reads a whole number from 0, written as an integer.
+// jobInteger reads a whole number by its binary64 value, as in an API answer.
 func jobInteger(raw json.RawMessage, what string) (int64, error) {
-	text := string(raw)
-	if text == "" || strings.Trim(text, "0123456789") != "" {
-		return 0, refusedJobFile(what + " must be a whole number")
-	}
-	value, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
+	value, ok := sealedfmt.JobInteger(raw)
+	if !ok {
 		return 0, refusedJobFile(what + " must be a whole number")
 	}
 	return value, nil
@@ -582,7 +580,11 @@ func decodeJobFile(raw []byte) (jobFile, error) {
 	if err != nil {
 		return jobFile{}, err
 	}
-	if string(top["v"]) != strconv.Itoa(jobFileVersion) {
+	version, ok := sealedfmt.JobInteger(top["v"])
+	if ok && version > jobFileVersion {
+		return jobFile{}, jobFileError("job_file_newer", "this job file needs a newer SDK", "", nil)
+	}
+	if !ok || version != jobFileVersion {
 		return jobFile{}, jobFileError("job_file_version", "this SDK reads job files of version 1", "", nil)
 	}
 	var j jobFile
@@ -652,6 +654,9 @@ func decodeJobFile(raw []byte) (jobFile, error) {
 	if j.KeyEvidence.CustodyBundle, err = jobBytes(evidence["custody_bundle"], "key_evidence.custody_bundle", 0); err != nil {
 		return jobFile{}, err
 	}
+	if !j.matchesDocument(batch.Header) {
+		return jobFile{}, jobFileError("job_file_epoch_mismatch", "the epoch or sealing key does not match the saved document", "", nil)
+	}
 	if j.State, err = jobString(top["state"], "state"); err != nil {
 		return jobFile{}, err
 	}
@@ -672,13 +677,29 @@ func decodeJobFile(raw []byte) (jobFile, error) {
 		if j.Refusal, err = jobBytes(raw, "refusal", 0); err != nil {
 			return jobFile{}, err
 		}
-		if _, err := sealedfmt.ParseRefusal(j.Refusal); err != nil {
+		refusal, err := sealedfmt.ParseRefusal(j.Refusal)
+		if err != nil {
 			return jobFile{}, refusedJobFile("refusal is not a signed refusal in its one spelling")
 		}
+		if refusal.Epoch.String() != j.Epoch.ID || refusal.BatchID != batch.ID ||
+			sealedfmt.VerifyRefusal(j.Epoch.ResultSigningKey, refusal, batch.HeaderHash) != nil {
+			return jobFile{}, jobFileError("job_file_refusal", "the refusal does not verify for this batch and epoch", "", nil)
+		}
+	}
+	if (j.Body != "") != (j.State != SealedStateAccepted) ||
+		(j.Refusal != nil) != (j.State == SealedStateRefused) ||
+		(j.Receipt != nil && j.State != SealedStateAccepted) {
+		return jobFile{}, jobFileError("job_file_state", "the body, receipt or refusal disagrees with the job state", "", nil)
+	}
+	if j.Receipt != nil && sealedfmt.VerifyReceipt(j.Epoch.ResultSigningKey, j.Receipt, batch.ID, batch.HeaderHash) != nil {
+		return jobFile{}, jobFileError("job_file_receipt", "the receipt does not verify for this batch", "", nil)
 	}
 	if raw, ok := top["replaces"]; ok {
 		if j.Replaces, err = decodeReplaces(raw); err != nil {
 			return jobFile{}, err
+		}
+		if j.Replaces.BatchID == j.BatchID {
+			return jobFile{}, jobFileError("job_file_replaces", "a job cannot replace itself", "", nil)
 		}
 	}
 	if raw, ok := top["custom_ids"]; ok {
@@ -766,7 +787,7 @@ func decodeReplaces(raw json.RawMessage) (*jobReplaces, error) {
 		return nil, err
 	}
 	if r.BatchID != batch.ID {
-		return nil, jobFileError("job_file_mismatch", "replaces.batch_id is not the hash of its header and enc", "", nil)
+		return nil, jobFileError("job_file_replaces", "replaces.batch_id is not the hash of its header and enc", "", nil)
 	}
 	epoch, err := jobObject(members["epoch"], "replaces.epoch", []string{"id", "result_signing_key"}, nil)
 	if err != nil {

@@ -70,15 +70,14 @@ const (
 	MaxHandedOnBytes      = 4 << 10
 	MaxRefusalAnswerBytes = 4 << 10
 
-	// MaxRejectedAnswerBytes bounds the body of 400 sealed_request_rejected:
+	// MaxRejectedAnswerBytes bounds every 400 reply to a sealed create:
 	// the detail's limit and the 54 bytes the gateway writes around it.
 	MaxRejectedAnswerBytes = MaxDetailBytes + len(rejectedOpen) + len(rejectedClose)
 
 	// MaxCreateReplyBytes bounds the reply to a create that a client reads: a
 	// batch object without answers, or a stored receipt handed on (at most
 	// MaxHandedOnBytes). None is longer, and a longer one is refused unread.
-	// The design leaves this limit to the client; the Python SDK took the
-	// same.
+	// This bound is shared by all clients.
 	MaxCreateReplyBytes = 64 << 10
 
 	// MinSealedCiphertextBytes: a sealed request, an answer's and a detail's

@@ -59,6 +59,28 @@ func (e *standInEpoch) signingPublic() ed25519.PublicKey {
 	return e.signing.Public().(ed25519.PublicKey)
 }
 
+// document is the public part of a stand-in epoch kept in the job file.
+func (e *standInEpoch) document() []byte {
+	var keys []map[string]any
+	for _, suite := range []string{sealedfmt.SuiteX25519, sealedfmt.SuiteXWing} {
+		if public, ok := e.public[suite]; ok {
+			keys = append(keys, map[string]any{"suite": suite, "public_key": public, "key_id": e.keyIDs[suite]})
+		}
+	}
+	doc, err := json.Marshal(map[string]any{
+		"v": 1, "as_of": standInNow,
+		"custody_list": map[string]any{"issued_at": standInNow, "sha256": strings.Repeat("0", 64)},
+		"epochs": []map[string]any{{
+			"epoch_id": e.id.String(), "created_at": e.createdAt, "seal_not_after": e.sealNotAfter, "open_not_after": e.openNotAfter,
+			"result_signing_key": map[string]any{"alg": "Ed25519", "public_key": e.signingPublic()}, "keys": keys,
+		}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}
+
 // checked is the sealing key a checker hands out for the epoch: its key of
 // the first of suites it has.
 func (e *standInEpoch) checked(suites []string) checkedSealingKey {
@@ -67,7 +89,7 @@ func (e *standInEpoch) checked(suites []string) checkedSealingKey {
 			return checkedSealingKey{
 				EpochID: e.id.String(), SealNotAfter: e.sealNotAfter, OpenNotAfter: e.openNotAfter,
 				ResultSigningKey: e.signingPublic(), Suite: suite, KeyID: e.keyIDs[suite], PublicKey: public,
-				Evidence: keyEvidence{Document: []byte(`{"v":1}`), Att: "header.claims.signature",
+				Evidence: keyEvidence{Document: e.document(), Att: "header.claims.signature",
 					CustodyList: []byte(`{"schema":"tr.custody-accepted/1"}`), CustodyBundle: []byte("{}")},
 			}
 		}

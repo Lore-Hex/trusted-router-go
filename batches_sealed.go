@@ -30,6 +30,7 @@ package trustedrouter
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/hpke"
@@ -44,6 +45,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -545,6 +547,9 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 		if err != nil {
 			return nil, err
 		}
+		if old.State == SealedStateAccepted {
+			return nil, jobFileError("already_accepted", "the job to replace was accepted already", req.Replaces, nil)
+		}
 		replaced = &jobReplaces{BatchID: old.BatchID, Header: old.Header, Enc: old.Enc, EpochID: old.Epoch.ID,
 			ResultSigningKey: old.Epoch.ResultSigningKey, JobFile: req.Replaces}
 	}
@@ -805,7 +810,13 @@ func classifyCreate(reply *sealedReply, view batchView) createOutcome {
 			if err == nil {
 				var reason string
 				if reason, err = sealedfmt.CheckRefusal(refusal, view.batch, view.signingKey); err == nil {
-					return createOutcome{kind: outcomeRefused, reason: reason, refusal: refusal}
+					// The signature binds the batch and reason. A saved
+					// refusal also has to name the job's epoch.
+					signed, parseErr := sealedfmt.ParseRefusal(refusal)
+					if parseErr == nil && signed.Epoch == view.epoch {
+						return createOutcome{kind: outcomeRefused, reason: reason, refusal: refusal}
+					}
+					err = sealedfmt.ErrEpoch
 				}
 			}
 			return createOutcome{kind: outcomeUncertain, reason: "refusal_unverified",
@@ -1312,13 +1323,91 @@ func resultOf(p sealedfmt.PlacedAnswer, plaintext []byte, partial bool) SealedBa
 	return result
 }
 
+// A partial read has no summary. Each item is checked independently and
+// any failure identifies its original position, even if the item itself
+// does not carry a usable index.
+type partialAnswer struct {
+	position int
+	placed   sealedfmt.PlacedAnswer
+}
+
+type partialRead struct {
+	verified []partialAnswer
+	reports  []*SealedBatchError
+}
+
+func (p *partialRead) report(position int, err error) {
+	e := checkError(err)
+	if errors.Is(err, sealedfmt.ErrAnswerSet) {
+		e.Reason = "answer_index"
+	}
+	e.PartialPosition = &position
+	e.Message = "check " + strconv.Itoa(e.Check) + " refused the partial answer at position " + strconv.Itoa(position) + " (" + e.Reason + ")"
+	p.reports = append(p.reports, e)
+}
+
+func (p *partialRead) check(elements []json.RawMessage, view batchView) {
+	for position, element := range elements {
+		answer, err := sealedfmt.RebuildReturnedAnswer(element)
+		if err != nil {
+			p.report(position, &sealedfmt.CheckError{Check: 2, Index: -1, Err: sealedfmt.ErrSpelling})
+			continue
+		}
+		placed, err := sealedfmt.CheckPartialAnswer(answer, view.batch, view.signingKey)
+		if err != nil {
+			p.report(position, err)
+			continue
+		}
+		p.verified = append(p.verified, partialAnswer{position: position, placed: placed})
+	}
+}
+
+func (p *partialRead) yieldResults(view batchView, key hpke.PrivateKey, yield func(SealedBatchResult, error) bool) {
+	// A Pool job may have several answers at an index. Preserve their
+	// original order and take the first that verifies and opens.
+	slices.SortStableFunc(p.verified, func(a, b partialAnswer) int {
+		return cmp.Compare(a.placed.Answer.Index, b.placed.Answer.Index)
+	})
+	last := int64(-1)
+	for _, item := range p.verified {
+		if item.placed.Answer.Index == last {
+			continue
+		}
+		plaintext, err := sealedfmt.OpenPlacedAnswer(item.placed, view.batch, key)
+		if err != nil {
+			p.report(item.position, err)
+			continue
+		}
+		last = item.placed.Answer.Index
+		if !yield(resultOf(item.placed, plaintext, true), nil) {
+			return
+		}
+	}
+	slices.SortFunc(p.reports, func(a, b *SealedBatchError) int {
+		return *a.PartialPosition - *b.PartialPosition
+	})
+	for _, report := range p.reports {
+		if !yield(SealedBatchResult{}, report) {
+			return
+		}
+	}
+}
+
 func sealedResults(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptions, partial bool) iter.Seq2[SealedBatchResult, error] {
 	r := j.sealedRuntime()
 	timeout := readTimeout(opts)
 	return func(yield func(SealedBatchResult, error) bool) {
-		view, key, placed, err := r.checkedAnswers(ctx, j.JobFile, j.resultKey, timeout, partial)
+		var part *partialRead
+		if partial {
+			part = &partialRead{}
+		}
+		view, key, placed, err := r.checkedAnswers(ctx, j.JobFile, j.resultKey, timeout, part)
 		if err != nil {
 			yield(SealedBatchResult{}, err)
+			return
+		}
+		if part != nil {
+			part.yieldResults(view, key, yield)
 			return
 		}
 		for _, p := range placed {
@@ -1327,7 +1416,7 @@ func sealedResults(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptio
 				yield(SealedBatchResult{}, checkError(err))
 				return
 			}
-			if !yield(resultOf(p, plaintext, partial), nil) {
+			if !yield(resultOf(p, plaintext, false), nil) {
 				return
 			}
 		}
@@ -1339,7 +1428,7 @@ func sealedResults(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptio
 // given up before it ended (partial), each answer that exists on its own.
 // Nothing is opened here, and the job is accepted once something its epoch
 // signed has verified.
-func (r *sealedRuntime) checkedAnswers(ctx context.Context, path string, external *ExternalResultKey, timeout time.Duration, partial bool) (batchView, hpke.PrivateKey, []sealedfmt.PlacedAnswer, error) {
+func (r *sealedRuntime) checkedAnswers(ctx context.Context, path string, external *ExternalResultKey, timeout time.Duration, partial *partialRead) (batchView, hpke.PrivateKey, []sealedfmt.PlacedAnswer, error) {
 	job, err := readJobFile(path)
 	if err != nil {
 		return batchView{}, nil, nil, err
@@ -1352,38 +1441,34 @@ func (r *sealedRuntime) checkedAnswers(ctx context.Context, path string, externa
 	if err != nil {
 		return batchView{}, nil, nil, err
 	}
-	_, document, err := r.readAnswering(ctx, view, job, r.now().Add(timeout), partial)
+	_, document, err := r.readAnswering(ctx, view, job, r.now().Add(timeout), partial != nil)
 	if err != nil {
 		return batchView{}, nil, nil, err
 	}
 	_, ended := document["final"]
-	if partial {
+	if partial != nil {
 		if string(document["sealed"]) != "true" {
 			return batchView{}, nil, nil, checkError(sealedfmt.ErrNotSealed)
 		}
 		if ended {
 			return batchView{}, nil, nil, readError(SealedOutcomeNotPartial, "not_partial", "the job ended with its summary; Results gives its whole set of answers", 0, nil)
 		}
+		var id string
+		if json.Unmarshal(document["id"], &id) != nil || id != view.batch.ID {
+			return batchView{}, nil, nil, checkError(sealedfmt.ErrBatchID)
+		}
 		var elements []json.RawMessage
 		raw := document["results"]
-		if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &elements) != nil {
+		if string(document["partial"]) != "true" || len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &elements) != nil {
 			return batchView{}, nil, nil, checkError(sealedfmt.ErrAnswer)
 		}
-		answers := make([][]byte, 0, len(elements))
-		for _, element := range elements {
-			// An element that is not an answer in its form is left out, as
-			// one that does not verify.
-			if answer, err := sealedfmt.RebuildReturnedAnswer(element); err == nil {
-				answers = append(answers, answer)
-			}
-		}
-		placed := sealedfmt.CheckPartialAnswers(answers, view.batch, view.signingKey)
-		if len(placed) > 0 {
+		partial.check(elements, view)
+		if len(partial.verified) > 0 {
 			if _, err := r.accept(path, job, nil); err != nil {
 				return batchView{}, nil, nil, err
 			}
 		}
-		return view, key, placed, nil
+		return view, key, nil, nil
 	}
 	if !ended {
 		status := "unknown"
