@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Batches, sealed by default (a preview): `client.Batches()` creates, reads,
+  waits for and deletes batches. `Create` seals every request on this machine
+  to the gateway's attested sealing key, writes the sealed job file and the
+  sealed body before anything is sent, never seals the same requests again by
+  itself, and checks the receipt, the final summary and every answer before
+  showing one. `Resend`, `Open`, `Refresh`, `Wait`, `Results`,
+  `PartialResults` and `Delete` follow the gateway's step 4 rules; a refusal,
+  a validation error and an unknown-field answer are each reported plainly.
+  In this preview `Create` refuses to seal at the sealing key's check 4 (the
+  custody list's fetch and Sigstore verification are not built yet), before
+  anything is fetched, written or sent. Sealed batches need Go 1.26 or later
+  (`crypto/hpke`); with an older Go every sealed call returns
+  `ErrSealedBatchesUnavailable`. `CreateUnsealed`, `RetrieveUnsealed` and
+  `DeleteUnsealed` are today's unsealed batches, with every Go.
+- The sealed batch formats are a port of the gateway's own, checked against
+  the shared vectors, which `scripts/sync-sealed-vectors` copies from a
+  commit of the gateway repository and records. CI runs them on Go 1.26.
+
 ## 0.7.0
 
 - Add opt-in Azure SEV-SNP verification on the TLS connection used for

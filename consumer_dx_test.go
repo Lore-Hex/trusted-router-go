@@ -81,17 +81,25 @@ func TestReleaseArtifact(t *testing.T) {
 		}
 	}
 	files = append(files, "LICENSE", "README.md", "go.mod", "go.sum")
-	err = filepath.WalkDir("cmd", func(path string, d fs.DirEntry, err error) error {
+	// The command's sources, and the sources of the module's internal
+	// packages, which the root package imports; never their tests or their
+	// test data.
+	for _, dir := range []string{"cmd", "internal"} {
+		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if dir == "internal" && d.IsDir() && d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && !strings.HasSuffix(path, "_test.go") {
+				files = append(files, filepath.ToSlash(path))
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		if !d.IsDir() && !strings.HasSuffix(path, "_test.go") {
-			files = append(files, filepath.ToSlash(path))
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	sort.Strings(files)
 	var archive bytes.Buffer
@@ -257,6 +265,10 @@ func TestScratchConsumer(t *testing.T) {
 	if !bytes.Contains(out, []byte("PASS: ExampleClient_ChatCompletions")) {
 		t.Fatalf("example did not run: %s", out)
 	}
+	// With a relocated Go 1.26 toolchain, go doc's package lookup needs
+	// the toolchain root to resolve the consumer's replace directive
+	// without looking up the full module graph offline.
+	t.Setenv("GOROOT", strings.TrimSpace(string(dxCommand(t, dir, "go", "env", "GOROOT"))))
 	out = dxCommand(t, dir, "go", "doc", modulePath+".Client.ChatCompletions")
 	if !bytes.Contains(out, []byte("ChatCompletions collects")) {
 		t.Fatalf("consumer docs absent: %s", out)

@@ -91,6 +91,10 @@ type requestSpec struct {
 	streamOpen      bool
 	autoIdempotency bool
 	credentialFree  bool
+	// singleAttempt sends the request once, whatever its answer: the caller
+	// decides on every answer itself (the sealed batch client, which sends a
+	// stored body again only by its own rules and reads each answer).
+	singleAttempt bool
 	// controlPlane marks a control-plane call: client telemetry records
 	// nothing and sends no x-tr-client header for those (contract §3.2).
 	controlPlane bool
@@ -136,6 +140,10 @@ func (c *Client) do(ctx context.Context, spec requestSpec) (*http.Response, erro
 	}
 
 	attempt := 0
+	maxRetries := c.maxRetries
+	if spec.singleAttempt {
+		maxRetries = 0
+	}
 	// baseIndex, not a pinned baseURL. This was `baseURL := baseURLs[0]` set
 	// once outside the loop and never reassigned, so every retry re-hit the
 	// same host — failover could not move even when candidates existed.
@@ -214,7 +222,7 @@ func (c *Client) do(ctx context.Context, spec requestSpec) (*http.Response, erro
 				err = errOpenTimeout
 			}
 			replaySafe := requestReplaySafe(spec.method, spec.opts)
-			if attempt >= c.maxRetries || !replaySafe {
+			if attempt >= maxRetries || !replaySafe {
 				cancelAttempt()
 				// Exhausted means the engine gave up on a replayable
 				// failure after retrying (§5.3), mirroring the reference:
@@ -243,7 +251,7 @@ func (c *Client) do(ctx context.Context, spec requestSpec) (*http.Response, erro
 
 		recorder.onResponse(resp.StatusCode, resp.Header)
 		canRetry := retryable(resp.StatusCode, resp.Header) && requestReplaySafe(spec.method, spec.opts)
-		if attempt >= c.maxRetries || !canRetry {
+		if attempt >= maxRetries || !canRetry {
 			if spec.streamOpen {
 				if hasTimeout {
 					resp.Body = newStreamIdleTimeoutReadCloser(resp.Body, attemptCtx, cancelStream, timeout)
