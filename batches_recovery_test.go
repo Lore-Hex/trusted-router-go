@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Lore-Hex/trusted-router-go/internal/sealedfmt"
@@ -396,12 +397,16 @@ func TestJobBudgetsIncludeNetworkAndBodies(t *testing.T) {
 					}
 				}
 			}
+			var first []byte
+			if mode == "replacement" {
+				first = w.s.runningRead(w.s.job(job.ID), nil)
+			}
 			var calls int
 			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				if mode == "replacement" && calls == 1 {
-					body := w.s.runningRead(w.s.job(job.ID), nil)
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
+					time.Sleep(20 * time.Millisecond) // The probe shares the original deadline.
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(first)), Header: make(http.Header)}, nil
 				}
 				if mode == "body" {
 					return &http.Response{StatusCode: 200, Body: readUntilDone{req.Context()}, Header: make(http.Header)}, nil
@@ -411,36 +416,46 @@ func TestJobBudgetsIncludeNetworkAndBodies(t *testing.T) {
 			})
 			r.client.httpClient = &http.Client{Transport: transport}
 			r.client.timeout = nil
-			parent, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			timeout := 80 * time.Millisecond
-			opts := &SealedReadOptions{Timeout: timeout}
-			var err error
-			switch mode {
-			case "wait", "body":
-				_, err = job.Wait(parent, timeout)
-			case "read", "replacement":
-				_, err = job.Refresh(parent, opts)
-			case "partial":
-				_, err = collect(job.PartialResults(parent, opts))
-			case "delete":
-				err = job.Delete(parent, opts)
-			default:
-				_, err = (&Batches{client: r.client, runtime: r}).Resend(parent, path, &SealedSendOptions{Timeout: timeout})
-			}
-			if calls == 0 || parent.Err() != nil {
-				t.Fatal("flow budget did not stop the transport")
-			}
-			if mode == "replacement" {
-				if calls != 2 || err != nil {
-					t.Fatalf("replacement probe: %d calls, %v", calls, err)
+			// Use the SDK's real context timers with a clock that advances
+			// when the transport or its response body waits for cancellation.
+			// File validation and signature checks must not consume the budget
+			// before the blocked request has even started on a busy builder.
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				parent, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				timeout := 80 * time.Millisecond
+				opts := &SealedReadOptions{Timeout: timeout}
+				var err error
+				switch mode {
+				case "wait", "body":
+					_, err = job.Wait(parent, timeout)
+				case "read", "replacement":
+					_, err = job.Refresh(parent, opts)
+				case "partial":
+					_, err = collect(job.PartialResults(parent, opts))
+				case "delete":
+					err = job.Delete(parent, opts)
+				default:
+					_, err = (&Batches{client: r.client, runtime: r}).Resend(parent, path, &SealedSendOptions{Timeout: timeout})
 				}
-			} else if err == nil {
-				t.Fatal("unexpected success")
-			}
-			if (mode == "wait" || mode == "body") && (!errors.Is(err, context.DeadlineExceeded) || asSealedError(t, err).Outcome != SealedOutcomeTimeout) {
-				t.Fatalf("wait: %v", err)
-			}
+				if calls == 0 || parent.Err() != nil {
+					t.Fatal("flow budget did not stop the transport")
+				}
+				if mode == "replacement" {
+					if calls != 2 || err != nil {
+						t.Fatalf("replacement probe: %d calls, %v", calls, err)
+					}
+				} else if err == nil {
+					t.Fatal("unexpected success")
+				}
+				if (mode == "wait" || mode == "body") && (!errors.Is(err, context.DeadlineExceeded) || asSealedError(t, err).Outcome != SealedOutcomeTimeout) {
+					t.Fatalf("wait: %v", err)
+				}
+				if elapsed := time.Since(started); elapsed != timeout {
+					t.Fatalf("transport stopped after %s, want %s", elapsed, timeout)
+				}
+			})
 		})
 	}
 }
@@ -626,15 +641,25 @@ func TestRefusalProbeExpiryKeepsSignedReason(t *testing.T) {
 	b.client.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
+			time.Sleep(50 * time.Millisecond) // Only the remaining budget belongs to the probe.
 			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(reply)), Header: make(http.Header)}, nil
 		}
 		return &http.Response{StatusCode: 200, Body: readUntilDone{req.Context()}, Header: make(http.Header)}, nil
 	})}
-	_, err := b.Resend(context.Background(), path, &SealedSendOptions{Timeout: 150 * time.Millisecond})
-	e := asSealedError(t, err)
-	if calls != 2 || !errors.Is(err, context.DeadlineExceeded) || e.Outcome != SealedOutcomeUncertain || e.StatusCode != 409 || e.Reason != "seal_window_closed" || e.RefusalReason != "seal_window_closed" {
-		t.Fatalf("got %d calls: %+v", calls, e)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		parent, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		started := time.Now()
+		_, err := b.Resend(parent, path, &SealedSendOptions{Timeout: timeout})
+		e := asSealedError(t, err)
+		if calls != 2 || !errors.Is(err, context.DeadlineExceeded) || e.Outcome != SealedOutcomeUncertain || e.StatusCode != 409 || e.Reason != "seal_window_closed" || e.RefusalReason != "seal_window_closed" {
+			t.Fatalf("got %d calls: %+v", calls, e)
+		}
+		if elapsed := time.Since(started); elapsed != timeout || parent.Err() != nil {
+			t.Fatalf("refusal probe stopped after %s, want %s with its parent still active", elapsed, timeout)
+		}
+	})
 	assertUnchanged(t, path, original)
 	assertUnchanged(t, bodyPathOf(path), body)
 }
