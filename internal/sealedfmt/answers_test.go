@@ -24,6 +24,26 @@ type answersFile struct {
 	Cases           []answersCase    `json:"cases"`
 	RunNames        []runNameVector  `json:"run_names"`
 	ReadsAsReceived []readAsReceived `json:"reads_as_received"`
+	// Checked by the SDK against the shared job files.
+	PartialRead struct {
+		Case   string `json:"case"`
+		Status int    `json:"status"`
+		Read   string `json:"read_json"`
+		Expect struct {
+			Opened []struct {
+				Index     int64  `json:"index"`
+				Run       string `json:"run"`
+				Plaintext string `json:"plaintext"`
+			} `json:"opened"`
+			Reported []struct {
+				Position int    `json:"position"`
+				Index    int64  `json:"index"`
+				Check    int    `json:"check"`
+				Reason   string `json:"reason"`
+			} `json:"reported"`
+			Accepted bool `json:"evidence_of_acceptance"`
+		} `json:"expect"`
+	} `json:"partial_read"`
 }
 
 type resultKeyVector struct {
@@ -186,6 +206,9 @@ func TestAnswersVectors(t *testing.T) {
 	loadVector(t, "answers.json", &file)
 	if file.Set != "answers" || len(file.Cases) == 0 || len(file.RunNames) == 0 || len(file.ReadsAsReceived) == 0 {
 		t.Fatalf("answers.json: set %q", file.Set)
+	}
+	if file.PartialRead.Case == "" || len(file.PartialRead.Expect.Opened) == 0 || len(file.PartialRead.Expect.Reported) == 0 {
+		t.Fatal("missing partial_read cases")
 	}
 	epochs := loadEpochs(t)
 	epoch := epochs["epoch"]

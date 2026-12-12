@@ -26,6 +26,19 @@ type receiptFile struct {
 	Cases             []receiptCase           `json:"cases"`
 	DetailPlaintexts  []detailPlaintextVector `json:"detail_plaintexts"`
 	AnswersAsReceived []answerAsReceived      `json:"answers_as_received"`
+	// Checked by the SDK against the shared job files.
+	RepliesAsReceived []struct {
+		Variant string `json:"variant"`
+		Case    string `json:"case"`
+		Status  int    `json:"status"`
+		Answer  string `json:"answer"`
+		Body    string `json:"body_b64"`
+		Expect  struct {
+			Accepted bool   `json:"accepted"`
+			Reason   string `json:"reason"`
+			Code     string `json:"code"`
+		} `json:"expect"`
+	} `json:"replies_as_received"`
 }
 
 type batchVector struct {
@@ -205,6 +218,9 @@ func TestReceiptRefusalDetailVectors(t *testing.T) {
 	loadVector(t, "receipt-refusal-detail.json", &file)
 	if file.Set != "receipt, refusal, detail" || len(file.Cases) == 0 {
 		t.Fatalf("receipt-refusal-detail.json: set %q", file.Set)
+	}
+	if len(file.RepliesAsReceived) < 8 {
+		t.Fatal("missing replies_as_received cases")
 	}
 	epochs := loadEpochs(t)
 	epoch := epochs["epoch"]

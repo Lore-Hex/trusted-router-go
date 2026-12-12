@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,19 +28,24 @@ import (
 const vectorDir = "../../testdata/sealed-batches"
 
 // knownVectorFiles are the files of the directory: those a test here reads,
-// and those notRunVectorFiles names with the reason.
+// those the SDK checks in batches_vectors_test.go (the three step 4
+// files, partial_read and replies_as_received), and those notRunVectorFiles
+// names with the reason.
 var knownVectorFiles = []string{
 	"README.md",
 	"answers.json",
 	"deletion-marker.json",
 	"epochs.json",
 	"header-and-id.json",
+	"job-file.json",
 	"primitives/hpke-pq.json",
 	"primitives/hpke-rfc9180.json",
 	"primitives/mlkem768-accumulated.json",
 	"receipt-refusal-detail.json",
+	"sealing-document.json",
 	"sealing.json",
 	"spelling.json",
+	"tool.json",
 }
 
 // notRunVectorFiles are the files of the directory that a client does not
@@ -92,7 +98,7 @@ func loadVector(t *testing.T, name string, v any) {
 	if err := decoder.Decode(v); err != nil {
 		t.Fatalf("%s does not decode as the tests know it: %v", name, err)
 	}
-	if decoder.More() {
+	if decoder.More() || decoder.Decode(new(any)) != io.EOF {
 		t.Fatalf("%s has more than one value", name)
 	}
 }
