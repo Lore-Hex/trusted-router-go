@@ -22,3 +22,9 @@ func lockJobDirectory(path string) (func(), error) {
 	}
 	return closeDir, nil
 }
+
+// Another writer could replace a file with a symbolic link or a pipe
+// after the name check. Do not follow the link or wait for a writer.
+func openJobHandle(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: compared with the caller's original regular file.
+}

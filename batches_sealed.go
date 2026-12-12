@@ -1016,7 +1016,9 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 				return r.accept(path, job, found.receipt)
 			}
 			if err := ctx.Err(); err != nil {
-				return jobFile{}, createError(SealedOutcomeUncertain, "canceled", "the check for acceptance was stopped. "+sealedMayExist, path, http.StatusConflict, err)
+				stopped := createError(SealedOutcomeUncertain, stoppedReason(err, last), "the check for acceptance was stopped. "+sealedMayExist, path, http.StatusConflict, err)
+				stopped.RefusalReason = outcome.reason
+				return jobFile{}, stopped
 			}
 			current, err := recordRefusal(path, job, outcome.refusal)
 			if err != nil {
@@ -1304,13 +1306,21 @@ func sealedState(j *SealedBatchJob) (string, error) {
 }
 
 func sealedRefresh(ctx context.Context, j *SealedBatchJob, opts *SealedReadOptions) (*SealedBatchStatus, error) {
-	return j.sealedRuntime().refresh(ctx, j.JobFile, j.openedID, readTimeout(opts), nil)
+	return j.sealedRuntime().refresh(ctx, j.JobFile, j.openedID, readTimeout(opts), &replacementHistory{})
+}
+
+// A Wait keeps the original predecessor and its first verified evidence
+// together. Neither the path nor the signing material is part of this
+// batch's ID, so subsequent file reads cannot supply them independently.
+type replacementHistory struct {
+	original *jobReplaces
+	verified *ReplacedBatch
 }
 
 // refresh reads the job with its two headers: status and counts of a running
 // job (and its receipt, checked, when the job file holds none yet); the
 // summary of a job that has ended, checked.
-func (r *sealedRuntime) refresh(ctx context.Context, path, expectedID string, timeout time.Duration, prior *ReplacedBatch) (status *SealedBatchStatus, resultErr error) {
+func (r *sealedRuntime) refresh(ctx context.Context, path, expectedID string, timeout time.Duration, history *replacementHistory) (status *SealedBatchStatus, resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	job, err := currentJob(path, expectedID)
@@ -1324,11 +1334,19 @@ func (r *sealedRuntime) refresh(ctx context.Context, path, expectedID string, ti
 	if err != nil {
 		return nil, err
 	}
-	if job.Replaces != nil {
+	if history.original == nil {
+		history.original = job.Replaces
+	}
+	if history.original != nil {
+		replaces := *history.original
 		defer func() {
-			report := r.replacedReport(ctx, path, *job.Replaces)
-			if prior != nil && prior.BatchID == report.BatchID && prior.Accepted && !report.Accepted {
-				report.Accepted, report.Evidence = true, prior.Evidence
+			report := r.replacedReport(ctx, path, replaces)
+			if history.verified != nil {
+				remembered := *history.verified
+				remembered.JobFileFound = report.JobFileFound
+				report = &remembered
+			} else if report.Accepted {
+				history.verified = report
 			}
 			if resultErr != nil {
 				resultErr = withReplaced(resultErr, report, path, job.State)
@@ -1456,6 +1474,7 @@ func (r *sealedRuntime) wait(ctx context.Context, path, expectedID string, timeo
 	defer cancel()
 	deadline := r.now().Add(timeout)
 	pause := sealedWaitFirstPause
+	var history replacementHistory
 	var previous *ReplacedBatch
 	var state string
 	stop := func(err error) error {
@@ -1466,7 +1485,7 @@ func (r *sealedRuntime) wait(ctx context.Context, path, expectedID string, timeo
 		return err
 	}
 	for {
-		status, err := r.refresh(ctx, path, expectedID, max(0, deadline.Sub(r.now())), previous)
+		status, err := r.refresh(ctx, path, expectedID, max(0, deadline.Sub(r.now())), &history)
 		if err != nil {
 			var e *SealedBatchError
 			if errors.Is(err, context.DeadlineExceeded) && errors.As(err, &e) {

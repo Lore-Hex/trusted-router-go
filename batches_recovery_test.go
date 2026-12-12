@@ -543,3 +543,98 @@ func TestEarlierParentDeadlineKeepsThePreviousReason(t *testing.T) {
 		t.Fatalf("got %d calls, %v", calls, err)
 	}
 }
+
+func TestOriginalReplacementSurvivesFileChanges(t *testing.T) {
+	for _, mode := range []string{"refresh", "later poll", "later name"} {
+		t.Run(mode, func(t *testing.T) {
+			w, job, old := previousFixture(t)
+			now := w.s.job(job.ID)
+			original := readJob(t, job.JobFile)
+			if mode == "refresh" {
+				original.State, original.Receipt, original.Body = SealedStateSealed, nil, bodyFileName(job.JobFile)
+				if err := saveJob(job.JobFile, original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := recoveryBytes(t, w.path("previous.json"))
+			change := func() {
+				restored := original
+				if mode == "later name" {
+					r := *restored.Replaces
+					r.JobFile = w.path("another.json")
+					restored.Replaces = &r
+				} else {
+					restored.Replaces = nil
+				}
+				if err := saveJob(job.JobFile, restored); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				code := 200
+				var raw []byte
+				switch calls {
+				case 1:
+					if mode == "refresh" {
+						change()
+					}
+					raw = w.s.runningRead(now, nil)
+				case 2:
+					raw = w.s.runningRead(old, nil)
+				case 3:
+					raw = w.s.finishedRead(now, nil, nil)
+				default:
+					code = 404
+					raw = errorBody("not_found", nil)
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(bytes.NewReader(raw)), Header: make(http.Header)}, nil
+			})
+			job.runtime.client.httpClient = &http.Client{Transport: transport}
+			var status *SealedBatchStatus
+			var err error
+			if mode == "refresh" {
+				status, err = job.Refresh(context.Background(), nil)
+			} else {
+				job.runtime.sleep = func(context.Context, time.Duration) error { change(); return nil }
+				status, err = job.Wait(context.Background(), time.Minute)
+			}
+			if err != nil || status.State != SealedStateAccepted || status.Replaced == nil || !status.Replaced.Accepted ||
+				status.Replaced.BatchID != old.batch.ID || status.Replaced.JobFile != w.path("previous.json") ||
+				!status.Replaced.JobFileFound || status.Replaced.Evidence != "receipt" {
+				t.Fatalf("lost original replacement: %+v, %v", status, err)
+			}
+			if mode == "refresh" && len(readJob(t, job.JobFile).Receipt) != sealedfmt.SignatureSize {
+				t.Fatal("missing receipt after refresh")
+			}
+			assertUnchanged(t, w.path("previous.json"), before)
+		})
+	}
+}
+
+func TestRefusalProbeExpiryKeepsSignedReason(t *testing.T) {
+	w := newWorld(t)
+	path := w.path("test.json")
+	w.uncertain(t, w.request(path))
+	original, body := recoveryBytes(t, path), recoveryBytes(t, bodyPathOf(path))
+	held := w.s.openCreate(body, hexOwner(standInAPIKey))
+	refusal := string(w.s.refusal(held, "seal_window_closed", nil))
+	reply := `{"error":{"code":"sealing_key_expired","refusal":` + refusal + `}}`
+	calls := 0
+	b := w.batches()
+	b.client.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(reply)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: readUntilDone{req.Context()}, Header: make(http.Header)}, nil
+	})}
+	_, err := b.Resend(context.Background(), path, &SealedSendOptions{Timeout: 150 * time.Millisecond})
+	e := asSealedError(t, err)
+	if calls != 2 || !errors.Is(err, context.DeadlineExceeded) || e.Outcome != SealedOutcomeUncertain || e.StatusCode != 409 || e.Reason != "seal_window_closed" || e.RefusalReason != "seal_window_closed" {
+		t.Fatalf("got %d calls: %+v", calls, e)
+	}
+	assertUnchanged(t, path, original)
+	assertUnchanged(t, bodyPathOf(path), body)
+}

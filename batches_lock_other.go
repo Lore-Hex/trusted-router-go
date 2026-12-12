@@ -4,6 +4,7 @@ package trustedrouter
 
 import (
 	"errors"
+	"os"
 	"sync"
 )
 
@@ -16,4 +17,8 @@ func lockJobDirectory(_ string) (func(), error) {
 		return nil, errors.New("another job update is in progress")
 	}
 	return batchUpdates.Unlock, nil
+}
+
+func openJobHandle(path string) (*os.File, error) {
+	return os.Open(path) //nolint:gosec // G304: compared with the caller's original regular file.
 }

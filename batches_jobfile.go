@@ -814,7 +814,7 @@ func openRegular(path string) (*os.File, error) {
 	if !before.Mode().IsRegular() {
 		return nil, fs.ErrInvalid
 	}
-	file, err := os.Open(path) //nolint:gosec // G304: the caller's own file, checked against its open handle.
+	file, err := openJobHandle(path)
 	if err != nil {
 		return nil, err
 	}
