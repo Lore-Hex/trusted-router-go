@@ -37,8 +37,8 @@ const (
 	// MaxRequests bounds the requests of a batch, as today.
 	MaxRequests = 50_000
 
-	// MaxCreateBytes bounds a create's body, as today.
-	MaxCreateBytes = 32 << 20
+	// MaxCreateBytes bounds a create's serialized HTTP body.
+	MaxCreateBytes = 10 << 20
 
 	// MaxSealBlockBytes bounds the seal block of a create, wherever it sits.
 	MaxSealBlockBytes = 4 << 10

@@ -694,7 +694,7 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 	if err != nil {
 		var tooLarge *sealedfmt.CreateSizeError
 		if errors.As(err, &tooLarge) {
-			return nil, requestError("create_too_large", fmt.Sprintf("the sealed body would exceed the create's 32 MiB; the first %d of the %d requests fit", tooLarge.Fit, tooLarge.Count), int64(tooLarge.Fit), err)
+			return nil, requestError("create_too_large", fmt.Sprintf("the sealed body would exceed the create's 10 MiB; the first %d of the %d requests fit", tooLarge.Fit, tooLarge.Count), int64(tooLarge.Fit), err)
 		}
 		var sealedErr *SealedBatchError
 		if errors.As(err, &sealedErr) {
@@ -922,7 +922,7 @@ func classifyCreate(reply *sealedReply, view batchView) createOutcome {
 	}
 	switch status := reply.status; {
 	case status == http.StatusOK || status == http.StatusAccepted:
-		receipt, err := sealedfmt.CheckCreateReply(reply.body, view.batch, view.signingKey)
+		receipt, err := sealedfmt.CheckCreateReplyForEpoch(reply.body, view.batch, view.epoch, view.signingKey)
 		if err != nil {
 			return createOutcome{kind: outcomeUncertain, reason: "receipt_unverified",
 				detail: "a " + strconv.Itoa(status) + " without a receipt that verifies (" + formatReason(err) + ")"}
@@ -1159,7 +1159,7 @@ func signedEvidence(document map[string]json.RawMessage, view batchView) *eviden
 	if string(document["sealed"]) != "true" {
 		return nil
 	}
-	if receipt, err := sealedfmt.CheckBatchObject(document, view.batch, view.signingKey); err == nil {
+	if receipt, err := sealedfmt.CheckBatchObjectForEpoch(document, view.batch, view.epoch, view.signingKey); err == nil {
 		return &evidenceFound{kind: "receipt", receipt: receipt[:]}
 	}
 	if summary, err := sealedfmt.RebuildSummary(document); err == nil {
@@ -1385,7 +1385,7 @@ func (r *sealedRuntime) refresh(ctx context.Context, path, expectedID string, ti
 		job = accepted
 		status.Summary, status.Ended = summaryOf(checked), true
 	} else if _, ok := document["seal"]; ok {
-		if receipt, err := sealedfmt.CheckBatchObject(document, view.batch, view.signingKey); err == nil {
+		if receipt, err := sealedfmt.CheckBatchObjectForEpoch(document, view.batch, view.epoch, view.signingKey); err == nil {
 			status.ReceiptVerified = true
 			accepted, err := r.accept(path, job, receipt[:])
 			if err != nil {

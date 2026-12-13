@@ -307,7 +307,7 @@ type CreateSizeError struct {
 }
 
 func (e *CreateSizeError) Error() string {
-	return "sealedfmt: the sealed body would be over the create's 32 MiB"
+	return "sealedfmt: the sealed body would be over the create's 10 MiB"
 }
 
 // Unwrap gives ErrTooLarge.
@@ -375,7 +375,7 @@ func WriteCreate(write func([]byte) error, endpoint, model string, block SealBlo
 		if i > 0 {
 			size++
 		}
-		if size > MaxCreateBytes {
+		if len(plaintext) > MaxCreateBytes || size > MaxCreateBytes {
 			return &CreateSizeError{Fit: i, Count: len(plaintexts)}
 		}
 	}

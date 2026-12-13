@@ -268,6 +268,160 @@ func TestParseCreateReadsTheCreateStrictly(t *testing.T) {
 	}
 }
 
+func TestCreateBodyLimitIs10MiB(t *testing.T) {
+	const wantLimit = 10 * 1024 * 1024
+	if MaxCreateBytes != wantLimit {
+		t.Fatalf("MaxCreateBytes = %d, want %d", MaxCreateBytes, wantLimit)
+	}
+
+	t.Run("ParseCreate_whitespace_boundary", func(t *testing.T) {
+		h, sealingKey, _ := testHeader(t, SuiteX25519, SuiteX25519, 1)
+		small := sealedBody(t, h, sealingKey, nil, [][]byte{[]byte("one request")})
+		padded := make([]byte, wantLimit+1)
+		copy(padded, small[:len(small)-1])
+		for i := len(small) - 1; i < wantLimit-1; i++ {
+			padded[i] = ' '
+		}
+		padded[wantLimit-1] = '}'
+		if c, err := ParseCreate(padded[:wantLimit]); err != nil || len(c.Requests) != 1 {
+			t.Fatalf("ParseCreate at exact 10 MiB: err=%v count=%d", err, len(c.Requests))
+		}
+		padded[wantLimit-1] = ' '
+		padded[wantLimit] = '}'
+		if _, err := ParseCreate(padded); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("ParseCreate at 10 MiB + 1: %v, want %v", err, ErrTooLarge)
+		}
+	})
+
+	t.Run("WriteCreate_and_WriteCreateItems_exact_fit_and_framing", func(t *testing.T) {
+		h, sealingKey, _ := testHeader(t, SuiteX25519, SuiteX25519, 2)
+		enc, _, err := NewCreateSender(h, sealingKey.PublicKey().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseBlock := SealBlock{
+			Suite: h.Suite, KeyID: h.KeyID, Enc: enc, SealID: h.SealID,
+			ResultSuite: h.ResultSuite, ResultKey: h.ResultKey, Count: 2,
+		}
+		basePrefix := must[[]byte](t)(createPrefix(h.Endpoint, h.Model, baseBlock, nil))
+		p0 := []byte("first")
+		req0Size := SealedRequestSize(len(p0))
+		// Include prefix, first request, comma, second request's quotes, and "]}" suffix.
+		overhead := len(basePrefix) + req0Size + 1 + 2 + len(createSuffix)
+		rem := wantLimit - overhead
+		b64Len := (rem / 4) * 4
+		exactModel := h.Model + strings.Repeat("a", rem-b64Len)
+		p1Len := (b64Len/4)*3 - SealTagBytes
+		p1 := make([]byte, p1Len)
+
+		newSender := func(model string, count int64) (SealBlock, ItemSealer) {
+			hh := h
+			hh.Model = model
+			hh.Count = count
+			e, sender, err := NewCreateSender(hh, sealingKey.PublicKey().Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return SealBlock{
+				Suite: hh.Suite, KeyID: hh.KeyID, Enc: e, SealID: hh.SealID,
+				ResultSuite: hh.ResultSuite, ResultKey: hh.ResultKey, Count: count,
+			}, sender
+		}
+
+		// Exact 10 MiB limit via WriteCreate parses cleanly.
+		{
+			blockExact, senderExact := newSender(exactModel, 2)
+			var buf bytes.Buffer
+			buf.Grow(wantLimit)
+			if err := WriteCreate(func(part []byte) error {
+				_, werr := buf.Write(part)
+				return werr
+			}, h.Endpoint, exactModel, blockExact, nil, senderExact, [][]byte{p0, p1}); err != nil {
+				t.Fatalf("WriteCreate at exact 10 MiB: %v", err)
+			}
+			if buf.Len() != wantLimit {
+				t.Fatalf("WriteCreate exact length = %d, want %d", buf.Len(), wantLimit)
+			}
+			if c, err := ParseCreate(buf.Bytes()); err != nil || len(c.Requests) != 2 {
+				t.Fatalf("ParseCreate on WriteCreate exact 10 MiB body: err=%v count=%d", err, len(c.Requests))
+			}
+		}
+
+		// Exact 10 MiB limit via WriteCreateItems counts the same exact byte total.
+		blockItems, senderItems := newSender(exactModel, 2)
+		written := 0
+		if err := WriteCreateItems(func(part []byte) error {
+			written += len(part)
+			return nil
+		}, h.Endpoint, exactModel, blockItems, nil, senderItems, func(i int) ([]byte, error) {
+			if i == 0 {
+				return bytes.Clone(p0), nil
+			}
+			return make([]byte, p1Len), nil
+		}); err != nil {
+			t.Fatalf("WriteCreateItems at exact 10 MiB: %v", err)
+		}
+		if written != wantLimit {
+			t.Fatalf("WriteCreateItems exact length = %d, want %d", written, wantLimit)
+		}
+
+		checkTooLarge := func(label string, err error, wantFit, wantCount int) {
+			t.Helper()
+			if !errors.Is(err, ErrTooLarge) {
+				t.Fatalf("%s: err=%v, want %v", label, err, ErrTooLarge)
+			}
+			var sizeErr *CreateSizeError
+			if !errors.As(err, &sizeErr) {
+				t.Fatalf("%s: expected *CreateSizeError, got %T", label, err)
+			}
+			if sizeErr.Fit != wantFit || sizeErr.Count != wantCount {
+				t.Fatalf("%s: Fit=%d Count=%d, want Fit=%d Count=%d", label, sizeErr.Fit, sizeErr.Count, wantFit, wantCount)
+			}
+			if !strings.Contains(sizeErr.Error(), "10 MiB") {
+				t.Fatalf("%s: error %q does not mention 10 MiB", label, sizeErr.Error())
+			}
+		}
+
+		// One byte over (from framing/model length) overflows on the 2nd request: Fit=1, Count=2.
+		blockOver, senderOver := newSender(exactModel+"a", 2)
+		writes := 0
+		err = WriteCreate(func([]byte) error {
+			writes++
+			return nil
+		}, h.Endpoint, exactModel+"a", blockOver, nil, senderOver, [][]byte{p0, p1})
+		checkTooLarge("WriteCreate 10 MiB + 1", err, 1, 2)
+		if writes != 0 {
+			t.Fatalf("WriteCreate wrote %d parts on overflow, want 0", writes)
+		}
+
+		blockOverItems, senderOverItems := newSender(exactModel+"a", 2)
+		err = WriteCreateItems(func([]byte) error { return nil }, h.Endpoint, exactModel+"a", blockOverItems, nil, senderOverItems, func(i int) ([]byte, error) {
+			if i == 0 {
+				return bytes.Clone(p0), nil
+			}
+			return make([]byte, p1Len), nil
+		})
+		checkTooLarge("WriteCreateItems 10 MiB + 1", err, 1, 2)
+
+		// Pool framing bytes push an exact-fit managed body over 10 MiB: Fit=1, Count=2.
+		pool := []byte(`{"max_price":"1%","finish_within":"1d"}`)
+		blockPool, senderPool := newSender(exactModel, 2)
+		err = WriteCreate(func([]byte) error { return nil }, h.Endpoint, exactModel, blockPool, pool, senderPool, [][]byte{p0, p1})
+		checkTooLarge("WriteCreate pool framing overflow", err, 1, 2)
+
+		// Single oversized request reports Fit=0, Count=1.
+		p0Over := make([]byte, p1Len+len(p0)+30)
+		blockSingle, senderSingle := newSender(exactModel, 1)
+		err = WriteCreate(func([]byte) error { return nil }, h.Endpoint, exactModel, blockSingle, nil, senderSingle, [][]byte{p0Over})
+		checkTooLarge("WriteCreate single request overflow", err, 0, 1)
+		blockSingleItems, senderSingleItems := newSender(exactModel, 1)
+		err = WriteCreateItems(func([]byte) error { return nil }, h.Endpoint, exactModel, blockSingleItems, nil, senderSingleItems, func(int) ([]byte, error) {
+			return make([]byte, len(p0Over)), nil
+		})
+		checkTooLarge("WriteCreateItems single request overflow", err, 0, 1)
+	})
+}
+
 func TestParseCreateTakesAtMost50000Requests(t *testing.T) {
 	element := `"` + strings.Repeat("A", 24) + `"`
 	h, sealingKey, _ := testHeader(t, SuiteX25519, SuiteX25519, 1)

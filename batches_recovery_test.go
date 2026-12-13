@@ -477,7 +477,7 @@ func TestSealingStopsAtFirstOversizedItem(t *testing.T) {
 	var calls [4]int
 	req.Requests = nil
 	for i := range calls {
-		req.Requests = append(req.Requests, BatchRequest{CustomID: "item", Body: countBodyCalls{&calls[i], 9 << 20}})
+		req.Requests = append(req.Requests, BatchRequest{CustomID: "item", Body: countBodyCalls{&calls[i], 3 << 20}})
 	}
 	_, err := w.batches().Create(context.Background(), req)
 	if e := asSealedError(t, err); e.Reason != "create_too_large" || e.Index != 2 || calls != [4]int{1, 1, 1, 0} || len(w.s.posts()) != 0 || fileExists(path) || fileExists(bodyPathOf(path)) {
