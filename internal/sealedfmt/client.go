@@ -23,6 +23,10 @@ import (
 // checked nor returned: the receipt's signature does not cover it, and the
 // key it verifies with is the client's own epoch's.
 func CheckSealObject(raw []byte, batch Batch, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
+	return checkSealObject(raw, batch, nil, signingKey)
+}
+
+func checkSealObject(raw []byte, batch Batch, epoch *EpochID, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
 	seal, err := ParseSealObject(raw)
 	if err != nil {
 		return [SignatureSize]byte{}, err
@@ -33,6 +37,9 @@ func CheckSealObject(raw []byte, batch Batch, signingKey ed25519.PublicKey) ([Si
 	if err := VerifyReceipt(signingKey, seal.Receipt[:], batch.ID, batch.HeaderHash); err != nil {
 		return [SignatureSize]byte{}, err
 	}
+	if epoch != nil && seal.Epoch != *epoch {
+		return [SignatureSize]byte{}, ErrEpoch
+	}
 	return seal.Receipt, nil
 }
 
@@ -42,11 +49,21 @@ func CheckSealObject(raw []byte, batch Batch, signingKey ed25519.PublicKey) ([Si
 // (ErrNotSealed), and its seal object, written again in its one spelling,
 // passes CheckSealObject. It returns the receipt.
 func CheckBatchObject(document map[string]json.RawMessage, batch Batch, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
+	return checkBatchObject(document, batch, nil, signingKey)
+}
+
+// CheckBatchObjectForEpoch checks a batch object's receipt as CheckBatchObject
+// does, and also requires the seal object's epoch label to match epoch.
+func CheckBatchObjectForEpoch(document map[string]json.RawMessage, batch Batch, epoch EpochID, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
+	return checkBatchObject(document, batch, &epoch, signingKey)
+}
+
+func checkBatchObject(document map[string]json.RawMessage, batch Batch, epoch *EpochID, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
 	seal, err := SealOfBatchObject(document, batch.ID)
 	if err != nil {
 		return [SignatureSize]byte{}, err
 	}
-	return CheckSealObject(seal, batch, signingKey)
+	return checkSealObject(seal, batch, epoch, signingKey)
 }
 
 // CheckHandedOn checks an answer that hands a stored receipt on, as a client
@@ -70,6 +87,16 @@ func CheckHandedOn(body []byte, batch Batch, signingKey ed25519.PublicKey) ([Sig
 // receipt that verified. A reply without a receipt that verifies is not an
 // acceptance, whatever its status code says.
 func CheckCreateReply(body []byte, batch Batch, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
+	return checkCreateReply(body, batch, nil, signingKey)
+}
+
+// CheckCreateReplyForEpoch checks a create reply's receipt as CheckCreateReply
+// does, and also requires the seal object's epoch label to match epoch.
+func CheckCreateReplyForEpoch(body []byte, batch Batch, epoch EpochID, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
+	return checkCreateReply(body, batch, &epoch, signingKey)
+}
+
+func checkCreateReply(body []byte, batch Batch, epoch *EpochID, signingKey ed25519.PublicKey) ([SignatureSize]byte, error) {
 	document, err := readAnswer(body, MaxCreateReplyBytes)
 	if err != nil {
 		return [SignatureSize]byte{}, err
@@ -77,7 +104,7 @@ func CheckCreateReply(body []byte, batch Batch, signingKey ed25519.PublicKey) ([
 	if _, hasStatus := document["status"]; !hasStatus && len(body) > MaxHandedOnBytes {
 		return [SignatureSize]byte{}, ErrTooLarge
 	}
-	return CheckBatchObject(document, batch, signingKey)
+	return checkBatchObject(document, batch, epoch, signingKey)
 }
 
 // CheckRefusal checks a signed refusal in its one spelling (RefusalFromAnswer

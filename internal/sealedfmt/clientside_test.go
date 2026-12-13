@@ -65,6 +65,75 @@ func TestCheckCreateReplyReadsTheReplyWithinItsLimits(t *testing.T) {
 	}
 }
 
+func TestCheckReceiptForEpochSharesLimitsAndChecks(t *testing.T) {
+	_, batch, _, _, epoch := managedCase(t)
+	other := loadEpochs(t)["other-epoch"]
+	receipt := must[[SignatureSize]byte](t)(SignReceipt(epoch.sign, batch.ID, batch.HeaderHash))
+	seal := string(must[[]byte](t)(SealObject{Epoch: epoch.id, HeaderHash: batch.HeaderHash, Receipt: receipt}.Encode()))
+	wrongEpochSeal := string(must[[]byte](t)(SealObject{Epoch: other.id, HeaderHash: batch.HeaderHash, Receipt: receipt}.Encode()))
+
+	object := `{"id":"` + batch.ID + `","object":"batch","status":"validating","sealed":true,"seal":` + seal + `}`
+	handed := `{"id":"` + batch.ID + `","sealed":true,"seal":` + seal + `}`
+
+	// Matching epoch succeeds at the exact 64 KiB create-reply and 4 KiB handed-on limits.
+	exactCreate := []byte(object[:len(object)-1] + strings.Repeat(" ", MaxCreateReplyBytes-len(object)) + "}")
+	if got, err := CheckCreateReplyForEpoch(exactCreate, batch, epoch.id, epoch.public); err != nil || got != receipt {
+		t.Fatalf("CheckCreateReplyForEpoch at exact 64 KiB: err=%v", err)
+	}
+	overCreate := []byte(object[:len(object)-1] + strings.Repeat(" ", MaxCreateReplyBytes-len(object)+1) + "}")
+	if _, err := CheckCreateReplyForEpoch(overCreate, batch, epoch.id, epoch.public); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("CheckCreateReplyForEpoch at 64 KiB + 1: %v, want %v", err, ErrTooLarge)
+	}
+	exactHanded := []byte(handed[:len(handed)-1] + strings.Repeat(" ", MaxHandedOnBytes-len(handed)) + "}")
+	if got, err := CheckCreateReplyForEpoch(exactHanded, batch, epoch.id, epoch.public); err != nil || got != receipt {
+		t.Fatalf("CheckCreateReplyForEpoch handed-on at exact 4 KiB: err=%v", err)
+	}
+	overHanded := []byte(handed[:len(handed)-1] + strings.Repeat(" ", MaxHandedOnBytes-len(handed)+1) + "}")
+	if _, err := CheckCreateReplyForEpoch(overHanded, batch, epoch.id, epoch.public); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("CheckCreateReplyForEpoch handed-on at 4 KiB + 1: %v, want %v", err, ErrTooLarge)
+	}
+
+	// Valid signature with wrong epoch label: lower-level primitives accept;
+	// epoch-bound checks refuse with ErrEpoch.
+	wrongObject := []byte(strings.Replace(object, seal, wrongEpochSeal, 1))
+	wrongHanded := []byte(strings.Replace(handed, seal, wrongEpochSeal, 1))
+	if got, err := CheckCreateReply(wrongObject, batch, epoch.public); err != nil || got != receipt {
+		t.Fatalf("lower-level CheckCreateReply on wrong epoch label: %v", err)
+	}
+	if _, err := CheckCreateReplyForEpoch(wrongObject, batch, epoch.id, epoch.public); !errors.Is(err, ErrEpoch) {
+		t.Fatalf("CheckCreateReplyForEpoch (202) wrong epoch label: %v, want %v", err, ErrEpoch)
+	}
+	if _, err := CheckCreateReplyForEpoch(wrongHanded, batch, epoch.id, epoch.public); !errors.Is(err, ErrEpoch) {
+		t.Fatalf("CheckCreateReplyForEpoch (200) wrong epoch label: %v, want %v", err, ErrEpoch)
+	}
+	doc := must[map[string]json.RawMessage](t)(ReadAnswer(wrongObject, 0))
+	if got, err := CheckBatchObject(doc, batch, epoch.public); err != nil || got != receipt {
+		t.Fatalf("lower-level CheckBatchObject on wrong epoch label: %v", err)
+	}
+	if _, err := CheckBatchObjectForEpoch(doc, batch, epoch.id, epoch.public); !errors.Is(err, ErrEpoch) {
+		t.Fatalf("CheckBatchObjectForEpoch wrong epoch label: %v, want %v", err, ErrEpoch)
+	}
+	goodDoc := must[map[string]json.RawMessage](t)(ReadAnswer([]byte(object), 0))
+	if got, err := CheckBatchObjectForEpoch(goodDoc, batch, epoch.id, epoch.public); err != nil || got != receipt {
+		t.Fatalf("CheckBatchObjectForEpoch matching epoch: %v", err)
+	}
+
+	// Header hash and signature checks keep their error precedence over epoch.
+	otherSig := must[[SignatureSize]byte](t)(SignReceipt(other.sign, batch.ID, batch.HeaderHash))
+	badSigSeal := string(must[[]byte](t)(SealObject{Epoch: other.id, HeaderHash: batch.HeaderHash, Receipt: otherSig}.Encode()))
+	badSigObject := []byte(strings.Replace(object, seal, badSigSeal, 1))
+	if _, err := CheckCreateReplyForEpoch(badSigObject, batch, epoch.id, epoch.public); !errors.Is(err, ErrSignature) {
+		t.Fatalf("CheckCreateReplyForEpoch wrong signature and epoch: %v, want %v", err, ErrSignature)
+	}
+	wrongHash := batch.HeaderHash
+	wrongHash[0] ^= 0xff
+	badHashSeal := string(must[[]byte](t)(SealObject{Epoch: other.id, HeaderHash: wrongHash, Receipt: receipt}.Encode()))
+	badHashObject := []byte(strings.Replace(object, seal, badHashSeal, 1))
+	if _, err := CheckCreateReplyForEpoch(badHashObject, batch, epoch.id, epoch.public); !errors.Is(err, ErrHeaderHash) {
+		t.Fatalf("CheckCreateReplyForEpoch wrong header_hash and epoch: %v, want %v", err, ErrHeaderHash)
+	}
+}
+
 func TestPartialAnswersAreCheckedOneByOne(t *testing.T) {
 	_, batch, result, returned, epoch := managedCase(t)
 	other := loadEpochs(t)["other-epoch"]
@@ -130,7 +199,7 @@ func TestWriteCreateChecksTheSizeBeforeItWritesAnything(t *testing.T) {
 	err := WriteCreate(func([]byte) error { writes++; return nil }, h.Endpoint, h.Model, block, nil, sender, plaintexts)
 	var sizeErr *CreateSizeError
 	if !errors.As(err, &sizeErr) || sizeErr.Fit != 2 || sizeErr.Count != 3 || !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("a body over 32 MiB: %v", err)
+		t.Fatalf("a body over 10 MiB: %v", err)
 	}
 	if writes != 0 {
 		t.Errorf("%d writes before the size was refused", writes)
@@ -150,8 +219,8 @@ func TestWriteCreateChecksTheSizeBeforeItWritesAnything(t *testing.T) {
 	if c, err := ParseCreate(body.Bytes()); err != nil || len(c.Requests) != 3 {
 		t.Errorf("the body does not read: %v", err)
 	}
-	// The largest body within 32 MiB passes the size check (and goes on to
-	// a sender that stops it, so that 32 MiB need not be sealed here), and
+	// The largest body within 10 MiB passes the size check (and goes on to
+	// a sender that stops it, so that 10 MiB need not be sealed here), and
 	// one byte of request more is refused, with two of the three requests
 	// that fit, before anything is written.
 	fixed := len(prefix) + len(createSuffix) + 2*SealedRequestSize(1) + 2
@@ -166,7 +235,7 @@ func TestWriteCreateChecksTheSizeBeforeItWritesAnything(t *testing.T) {
 	writes = 0
 	err = WriteCreate(func([]byte) error { writes++; return nil }, h.Endpoint, h.Model, block, nil, stoppingSealer{}, exact)
 	if !errors.Is(err, ErrValue) || errors.As(err, &sizeErr) || writes != 1 {
-		t.Errorf("the largest body within 32 MiB: %v after %d writes", err, writes)
+		t.Errorf("the largest body within 10 MiB: %v after %d writes", err, writes)
 	}
 	exact[2] = make([]byte, last+1)
 	writes = 0

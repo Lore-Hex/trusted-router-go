@@ -386,6 +386,22 @@ func TestAReceiptThatDoesNotVerifyIsNotAnAcceptance(t *testing.T) {
 				writeJSON(rw, http.StatusAccepted, []byte(`{"id":"`+job.batch.ID+`","status":"validating","sealed":true}`))
 			}
 		},
+		"valid signature with wrong epoch label (202)": func(w *world) standInAnswer {
+			return func(rw http.ResponseWriter, r *http.Request, body []byte) {
+				job := w.s.openCreate(body, ownerOf(r))
+				seal := bytes.Replace(w.s.sealObject(job, nil), []byte(`"epoch":"`+job.epoch.id.String()+`"`), []byte(`"epoch":"`+w.s.epochs["other-epoch"].id.String()+`"`), 1)
+				out := []byte(`{"id":"` + job.batch.ID + `","status":"validating","sealed":true,"seal":` + string(seal) + `}`)
+				writeJSON(rw, http.StatusAccepted, out)
+			}
+		},
+		"valid signature with wrong epoch label (200 handed on)": func(w *world) standInAnswer {
+			return func(rw http.ResponseWriter, r *http.Request, body []byte) {
+				job := w.s.openCreate(body, ownerOf(r))
+				seal := bytes.Replace(w.s.sealObject(job, nil), []byte(`"epoch":"`+job.epoch.id.String()+`"`), []byte(`"epoch":"`+w.s.epochs["other-epoch"].id.String()+`"`), 1)
+				out := []byte(`{"id":"` + job.batch.ID + `","sealed":true,"seal":` + string(seal) + `}`)
+				writeJSON(rw, http.StatusOK, out)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -503,6 +519,166 @@ func TestARefusalSignedByAnotherKeyIsUncertain(t *testing.T) {
 	if readJob(t, path).State != SealedStateSealed {
 		t.Error("an unchecked refusal changed the job")
 	}
+}
+
+func TestReceiptMustMatchTheSavedEpochLabel(t *testing.T) {
+	replaceEpochLabel := func(t *testing.T, raw []byte, from, to sealedfmt.EpochID) []byte {
+		t.Helper()
+		out := bytes.Replace(raw, []byte(`"epoch":"`+from.String()+`"`), []byte(`"epoch":"`+to.String()+`"`), 1)
+		if bytes.Equal(raw, out) {
+			t.Fatal("epoch label not replaced")
+		}
+		return out
+	}
+
+	t.Run("create_reply_202_and_200", func(t *testing.T) {
+		j := vectorJob(t)
+		view, err := viewOf(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		epochs := loadStandInEpochs(t)
+		other := epochs["other-epoch"]
+		held := &standInJob{batch: view.batch, epoch: epochs["epoch"]}
+		validSeal := (&standIn{}).sealObject(held, nil)
+		wrongSeal := replaceEpochLabel(t, validSeal, view.epoch, other.id)
+		// The lower-level signature primitive still verifies the signature itself.
+		if _, err := sealedfmt.CheckSealObject(wrongSeal, view.batch, view.signingKey); err != nil {
+			t.Fatalf("expected valid signature on wrong-epoch seal: %v", err)
+		}
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   []byte
+		}{
+			{"202 batch object", http.StatusAccepted, []byte(`{"id":"` + view.batch.ID + `","status":"validating","sealed":true,"seal":` + string(wrongSeal) + `}`)},
+			{"200 handed on", http.StatusOK, []byte(`{"id":"` + view.batch.ID + `","sealed":true,"seal":` + string(wrongSeal) + `}`)},
+		} {
+			outcome := classifyCreate(&sealedReply{status: tc.status, body: tc.body}, view)
+			if outcome.kind != outcomeUncertain || outcome.reason != "receipt_unverified" || !strings.Contains(outcome.detail, "(epoch)") {
+				t.Fatalf("%s: got %+v", tc.name, outcome)
+			}
+		}
+	})
+
+	t.Run("refresh_running_read", func(t *testing.T) {
+		w := newWorld(t)
+		path := w.path("refresh-epoch.sealed.json")
+		w.uncertain(t, w.request(path))
+		held := w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
+		wrongRunning := replaceEpochLabel(t, w.s.runningRead(held, nil), held.epoch.id, w.s.epochs["other-epoch"].id)
+		w.s.queue(&w.s.reads, answerWith(http.StatusOK, wrongRunning))
+		job, err := w.batches().Open(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := job.Refresh(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		if status.ReceiptVerified || status.ReceiptReason != "epoch" || status.State != SealedStateSealed {
+			t.Fatalf("expected unverified epoch receipt, got %+v", status)
+		}
+		if !fileExists(bodyPathOf(path)) {
+			t.Error("body file was removed despite wrong receipt epoch label")
+		}
+	})
+
+	t.Run("evidence_resend_missing_body", func(t *testing.T) {
+		w := newWorld(t)
+		path := w.path("evidence-resend.sealed.json")
+		w.uncertain(t, w.request(path))
+		if err := os.Remove(bodyPathOf(path)); err != nil {
+			t.Fatal(err)
+		}
+		held := w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
+		wrongRunning := replaceEpochLabel(t, w.s.runningRead(held, nil), held.epoch.id, w.s.epochs["other-epoch"].id)
+		w.s.queue(&w.s.reads, answerWith(http.StatusOK, wrongRunning))
+		_, err := w.batches().Resend(context.Background(), path, nil)
+		if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain || e.Reason != "body_missing" {
+			t.Fatalf("expected body_missing on wrong receipt epoch label, got %+v", e)
+		}
+		if readJob(t, path).State != SealedStateSealed {
+			t.Error("wrong receipt epoch label accepted the job")
+		}
+	})
+
+	t.Run("evidence_after_signed_refusal", func(t *testing.T) {
+		w := newWorld(t)
+		path := w.path("evidence-refusal.sealed.json")
+		w.s.queue(&w.s.creates, func(rw http.ResponseWriter, r *http.Request, body []byte) {
+			held := w.s.openCreate(body, ownerOf(r))
+			wrongRunning := replaceEpochLabel(t, w.s.runningRead(held, nil), held.epoch.id, w.s.epochs["other-epoch"].id)
+			w.s.queue(&w.s.reads, answerWith(http.StatusOK, wrongRunning))
+			out := []byte(`{"error":{"code":"sealing_key_expired","refusal":` + string(w.s.refusal(held, "seal_window_closed", nil)) + `}}`)
+			writeJSON(rw, http.StatusConflict, out)
+		})
+		_, err := w.batches().Create(context.Background(), w.request(path))
+		if e := asSealedError(t, err); e.Outcome != SealedOutcomeRefused {
+			t.Fatalf("expected refusal when evidence receipt has wrong epoch label, got %+v", e)
+		}
+		if readJob(t, path).State != SealedStateRefused {
+			t.Error("expected job to stay refused")
+		}
+	})
+
+	t.Run("evidence_replaced_report", func(t *testing.T) {
+		w := newWorld(t)
+		first, second := w.path("rep-first.sealed.json"), w.path("rep-second.sealed.json")
+		w.s.current = w.s.epochs["other-epoch"]
+		w.uncertain(t, w.request(first))
+		firstHeld := w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
+		w.s.current = w.s.epochs["epoch"]
+		req := w.request(second)
+		req.Replaces = first
+		if _, err := w.batches().Create(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		secondJob, err := w.batches().Open(second, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Refresh reads the second job first, then calls replacedReport -> evidence on the first job.
+		secondHeld := w.s.job(secondJob.ID)
+		wrongFirstRunning := replaceEpochLabel(t, w.s.runningRead(firstHeld, nil), firstHeld.epoch.id, w.s.epochs["epoch"].id)
+		w.s.queue(&w.s.reads, answerWith(http.StatusOK, w.s.runningRead(secondHeld, nil)), answerWith(http.StatusOK, wrongFirstRunning))
+		status, err := secondJob.Refresh(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		if status.Replaced == nil || status.Replaced.Accepted {
+			t.Fatalf("expected replaced batch not accepted on wrong receipt epoch label, got %+v", status.Replaced)
+		}
+	})
+
+	t.Run("evidence_falls_through_when_receipt_epoch_wrong", func(t *testing.T) {
+		w := newWorld(t)
+		path := w.path("evidence-fallthrough.sealed.json")
+		job := mustCreate(t, w, path)
+		held := w.s.job(job.ID)
+		view, err := viewOf(readJob(t, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrongSeal := replaceEpochLabel(t, w.s.sealObject(held, nil), held.epoch.id, w.s.epochs["other-epoch"].id)
+		// Receipt alone with wrong epoch label yields no evidence.
+		onlyReceipt, err := sealedfmt.ReadAnswer([]byte(`{"id":"`+held.batch.ID+`","sealed":true,"seal":`+string(wrongSeal)+`}`), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := signedEvidence(onlyReceipt, view); found != nil {
+			t.Fatalf("expected nil evidence for wrong-epoch receipt, got %+v", found)
+		}
+		// With a valid answer alongside a wrong-epoch receipt, evidence falls through to "answer".
+		ans := w.s.answer(held, 0, answerOptions{})
+		withAnswer, err := sealedfmt.ReadAnswer([]byte(`{"id":"`+held.batch.ID+`","sealed":true,"seal":`+string(wrongSeal)+`,"results":[`+string(ans)+`]}`), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := signedEvidence(withAnswer, view); found == nil || found.kind != "answer" {
+			t.Fatalf("expected answer evidence fallback, got %+v", found)
+		}
+	})
 }
 
 func TestRefusalMustMatchTheSavedEpochAndSignature(t *testing.T) {
@@ -1427,12 +1603,12 @@ func TestThePrivateHalfIsInTheJobFileAndNowhereElse(t *testing.T) {
 func TestABodyTooLargeSaysHowManyRequestsFit(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("large.sealed.json")
-	big := strings.Repeat("x", 9<<20)
+	big := strings.Repeat("x", 3<<20)
 	req := w.request(path)
 	req.Requests = []BatchRequest{{CustomID: "1", Body: map[string]any{"t": big}}, {CustomID: "2", Body: map[string]any{"t": big}}, {CustomID: "3", Body: map[string]any{"t": big}}}
 	_, err := w.batches().Create(context.Background(), req)
 	e := asSealedError(t, err)
-	if e.Reason != "create_too_large" || e.Index != 2 || !strings.Contains(e.Error(), "the first 2 of the 3 requests fit") {
+	if e.Reason != "create_too_large" || e.Index != 2 || !strings.Contains(e.Error(), "10 MiB") || !strings.Contains(e.Error(), "the first 2 of the 3 requests fit") {
 		t.Fatalf("%+v", e)
 	}
 	if fileExists(path) || fileExists(bodyPathOf(path)) || len(w.s.posts()) != 0 {
