@@ -1,4 +1,3 @@
-.gitguardian.yaml
 .github/CODEOWNERS
 .github/workflows/ci.yml
 .github/workflows/conformance.yml
