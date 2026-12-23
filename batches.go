@@ -30,9 +30,7 @@ const (
 // report it as uncertain.
 const DefaultSealedCreateTimeout = 300 * time.Second
 
-// DefaultSealedReadTimeout bounds how long a read, the reads of Results and
-// PartialResults, and a delete are tried again on answers that say another
-// try may do better.
+// DefaultSealedReadTimeout bounds retries of read operations.
 const DefaultSealedReadTimeout = 60 * time.Second
 
 // The states of a sealed job file.
@@ -56,18 +54,17 @@ const (
 // Unsealed batches (Batches.CreateUnsealed) work with every Go.
 var ErrSealedBatchesUnavailable = errors.New("trustedrouter: sealed batches need Go 1.26 or later (crypto/hpke); this build cannot seal or open them. CreateUnsealed makes an unsealed batch")
 
-// Batches is the batch API: Create seals by default; CreateUnsealed is
-// today's unsealed batch, by name.
+// Batches is the batch API. Encrypted managed chat completions are in preview.
 //
 // A sealed batch is encrypted on this machine, request by request, to a key
 // that exists only inside attested gateway enclaves; each answer comes back
 // sealed to a result key that this client made and never sends, and signed by
 // the key's epoch. The SDK checks the receipt, the final summary and every
-// answer before it shows anything. An unsealed batch is protected at rest
-// under the gateway's held key and readable inside an enclave that holds the
-// epoch. A batch says which it is in its sealed field; provider_native marks
-// an unsealed batch that was uploaded to a model provider as a file for the
-// provider's batch price, which is never done with a sealed one.
+// answer before it shows anything. An unsealed batch is encrypted at rest
+// using the cloud key service. A batch says which it is in its sealed field.
+// The provider_native field marks an unsealed batch uploaded to a model
+// provider as a file for the provider's batch price. A sealed batch is
+// never uploaded this way.
 //
 // Sealed batches are a preview. This build cannot yet check the sealing key's
 // custody list (its fetch from the trust hosts and its Sigstore verification
@@ -94,10 +91,8 @@ type BatchRequest struct {
 	Body any `json:"body"`
 }
 
-// BatchPoolTerms are the Pool terms of a Pool batch, each as the gateway's
-// Pool create takes it. OnDeadline and MinPrivacy may be left empty: the
-// gateway then takes "spot" and "confidential", and a sealed batch's header
-// binds those.
+// BatchPoolTerms are the terms of an unsealed Pool batch. The encrypted
+// batch preview is limited to managed jobs.
 type BatchPoolTerms struct {
 	// MaxPrice is the price limit, for example "50%".
 	MaxPrice string `json:"max_price"`
@@ -123,7 +118,7 @@ type SealedBatchRequest struct {
 	// Neither may exist yet. The job file holds the result key's private
 	// seed in the clear: keep it where your secrets live.
 	JobFile string
-	// Pool holds the Pool terms of a Pool batch; nil for a managed batch.
+	// Pool must be nil for the managed encrypted batch preview.
 	Pool *BatchPoolTerms
 	// OmitCustomIDs leaves the list of custom ids, the one piece of request
 	// content the job file holds, out of it.
@@ -239,8 +234,8 @@ type SealedBatchSummary struct {
 	Count int64
 	// Completed and Failed count the answers by their states.
 	Completed, Failed int64
-	// CreatedAt, FinalizedAt and EndedAt are Unix times; EndedAt is when
-	// the job counts as ended, which the answers' 7 days run from.
+	// CreatedAt, FinalizedAt and EndedAt are Unix times. EndedAt starts
+	// the 28-day read window for finished results.
 	CreatedAt, FinalizedAt, EndedAt int64
 	// Usage is what the job used.
 	Usage SealedBatchUsage
@@ -287,8 +282,7 @@ type SealedBatchResult struct {
 	Run string
 	// Plaintext is the answer as it opened.
 	Plaintext []byte
-	// Partial reports an answer of a job that was given up before it
-	// ended (PartialResults): not the whole job.
+	// Partial is retained for compatibility. The preview serves whole jobs only.
 	Partial bool
 }
 
@@ -332,7 +326,7 @@ const (
 	// SealedOutcomeNotTaken: the gateway does not take sealed batches yet;
 	// it answered the create's seal block as an unknown field.
 	SealedOutcomeNotTaken = "not_taken"
-	// SealedOutcomeGone: the batch was deleted, or its key was lost.
+	// SealedOutcomeGone reports HTTP 410 on create. See Reason for the code.
 	SealedOutcomeGone = "gone"
 	// SealedOutcomeStopped: the gateway said no, and sending again would
 	// not help.
@@ -341,12 +335,12 @@ const (
 
 // The outcomes of a SealedBatchError of the kind read.
 const (
-	// SealedOutcomeDeleted: the batch was deleted.
+	// SealedOutcomeDeleted is retained for compatibility with batch_deleted.
 	SealedOutcomeDeleted = "deleted"
-	// SealedOutcomeExpired: the answers' 7 days are over.
+	// SealedOutcomeExpired means the 28-day read window from ended_at has closed.
 	SealedOutcomeExpired = "expired"
-	// SealedOutcomeKeyLost: the batch's key was lost before it ended;
-	// PartialResults fetches the answers it had sealed.
+	// SealedOutcomeKeyLost means the gateway reported a lost sealing key.
+	// Keep the local files private and contact support with the batch ID for a refund.
 	SealedOutcomeKeyLost = "key_lost"
 	// SealedOutcomeNotFound: the gateway says it has no such batch. A 404 is
 	// not signed; ProofOfAcceptance says whether the job file holds proof
@@ -485,17 +479,13 @@ func (j *SealedBatchJob) Results(ctx context.Context, opts *SealedReadOptions) i
 	return sealedResults(ctx, j, opts, false)
 }
 
-// PartialResults yields, for a job that was given up before it ended (its key
-// was lost), the answers that exist, each verified on its own, in index
-// order. It is never the whole job, and each result says so. After the
-// results, it yields an error for each answer that could not be checked or
-// opened. Each error names the answer's position in the list the API sent.
+// PartialResults is retained for compatibility. The preview serves only
+// complete results.
 func (j *SealedBatchJob) PartialResults(ctx context.Context, opts *SealedReadOptions) iter.Seq2[SealedBatchResult, error] {
 	return sealedResults(ctx, j, opts, true)
 }
 
-// Delete deletes the finished job's answers on the gateway's side. The job
-// file stays.
+// Delete is retained for compatibility. Owner deletion is unavailable in the preview.
 func (j *SealedBatchJob) Delete(ctx context.Context, opts *SealedReadOptions) error {
 	return sealedDelete(ctx, j, opts)
 }
@@ -512,10 +502,9 @@ type UnsealedBatchRequest struct {
 	Requests []BatchRequest `json:"requests"`
 }
 
-// CreateUnsealed creates an unsealed batch, as today's API has it: the
-// requests go in the clear inside TLS, protected at rest under the gateway's
-// held key. It writes no job file and sends no seal block. It returns the
-// batch object.
+// CreateUnsealed sends requests over TLS and returns the batch object.
+// The cloud key service protects the stored batch. The SDK writes no job
+// file and sends no seal block.
 func (b *Batches) CreateUnsealed(ctx context.Context, req UnsealedBatchRequest) (map[string]any, error) {
 	var out map[string]any
 	err := b.unsealedRequest(ctx, http.MethodPost, batchesPath, req, &out)
@@ -534,7 +523,7 @@ func (b *Batches) RetrieveUnsealed(ctx context.Context, batchID string) (map[str
 	return out, err
 }
 
-// DeleteUnsealed deletes an unsealed batch's results on the gateway's side.
+// DeleteUnsealed is retained for compatibility. The gateway has no batch deletion route.
 func (b *Batches) DeleteUnsealed(ctx context.Context, batchID string) (map[string]any, error) {
 	path, err := unsealedBatchPath(batchID)
 	if err != nil {

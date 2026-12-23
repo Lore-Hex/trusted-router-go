@@ -272,8 +272,10 @@ mutate a request after the SDK's final header scrub.
 
 ## Python `batches.py` (sealed batches, a preview)
 
-These preview calls follow step 4 of the sealed batch design. The job file
-uses the shared test vectors. Cross-SDK checks are still pending.
+This preview covers managed encrypted chat completions. Finished results are
+readable for 28 days from `ended_at`. Partial reads and deletion methods remain
+in the SDKs for compatibility and are unavailable in this preview. The job
+file uses the shared test vectors. Cross-SDK checks are still pending.
 
 | Python symbol | Go symbol | Notes |
 | --- | --- | --- |
