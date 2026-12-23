@@ -769,6 +769,28 @@ func TestAValidationErrorIsShownOnlyWhenItVerifiesAndOpens(t *testing.T) {
 	}
 }
 
+func checkReadWindowOrLoss(t *testing.T, code, message string) {
+	t.Helper()
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "partial") || strings.Contains(lower, "delet") || strings.Contains(lower, "7 days") {
+		t.Errorf("obsolete guidance for %s", code)
+	}
+	want := []string{"Keep the job file"}
+	switch code {
+	case "batch_expired":
+		want = append(want, "28-day read window from ended_at", "no longer serves")
+	case "sealing_key_lost":
+		want = append(want, "owner", "contact support with the batch ID", "refund of all charges", "new job file", "will not resubmit automatically")
+	default:
+		t.Fatalf("unexpected error code %s", code)
+	}
+	for _, part := range want {
+		if !strings.Contains(message, part) {
+			t.Errorf("%s guidance missing %q", code, part)
+		}
+	}
+}
+
 func TestAnswersAfterWhichSendingAgainWouldNotHelp(t *testing.T) {
 	for _, c := range []struct {
 		status  int
@@ -780,7 +802,8 @@ func TestAnswersAfterWhichSendingAgainWouldNotHelp(t *testing.T) {
 		{400, "bad_request", SealedOutcomeStopped, "would not help"},
 		{409, "batch_id_conflict", SealedOutcomeStopped, "would not help"},
 		{410, "batch_deleted", SealedOutcomeGone, "would not help"},
-		{410, "sealing_key_lost", SealedOutcomeGone, "PartialResults"},
+		{410, "sealing_key_lost", SealedOutcomeGone, "would not help"},
+		{410, "batch_expired", SealedOutcomeGone, "would not help"},
 		{401, "unauthorized", SealedOutcomeStopped, "Resend sends the same bytes again"},
 		{403, "forbidden", SealedOutcomeStopped, "Resend sends the same bytes again"},
 		{404, "not_found", SealedOutcomeStopped, "Resend sends the same bytes again"},
@@ -795,8 +818,15 @@ func TestAnswersAfterWhichSendingAgainWouldNotHelp(t *testing.T) {
 			if e.Outcome != c.outcome || e.Reason != c.code || e.StatusCode != c.status || !strings.Contains(e.Error(), c.hint) || !strings.Contains(e.Error(), "proves nothing") {
 				t.Fatalf("%+v", e)
 			}
-			if len(w.s.posts()) != 1 || w.checker.checks != 1 || readJob(t, path).State != SealedStateSealed {
-				t.Error("the body was sent again, sealed again, or the job changed")
+			posts := w.s.posts()
+			if len(posts) != 1 || w.checker.checks != 1 || readJob(t, path).State != SealedStateSealed {
+				t.Fatal("the body was sent again, sealed again, or the job changed")
+			}
+			if c.code == "sealing_key_lost" || c.code == "batch_expired" {
+				checkReadWindowOrLoss(t, c.code, e.Error())
+				if body, err := os.ReadFile(bodyPathOf(path)); err != nil || !bytes.Equal(body, posts[0]) {
+					t.Fatal("the stored body changed")
+				}
 			}
 		})
 	}
@@ -1047,10 +1077,81 @@ func TestTheFirstFoundAndTheNewOneUncertain(t *testing.T) {
 	}
 }
 
+func TestGoneCodesRequireHTTP410(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
+		for _, code := range []string{"batch_expired", "sealing_key_lost", "batch_deleted"} {
+			t.Run(fmt.Sprintf("%d %s", status, code), func(t *testing.T) {
+				checkMessage := func(e *SealedBatchError) {
+					t.Helper()
+					if e.StatusCode != status {
+						t.Fatalf("got HTTP %d, want %d", e.StatusCode, status)
+					}
+					for _, text := range []string{"410", "read window", "was deleted", "refund", "contact support", "new batch", "Resend", "PartialResults"} {
+						if strings.Contains(e.Error(), text) {
+							t.Errorf("unexpected %q in mismatched response", text)
+						}
+					}
+				}
+
+				w := newWorld(t)
+				path := w.path("unconfirmed.sealed.json")
+				w.s.queue(&w.s.creates, answerWith(status, errorBody(code, nil)))
+				_, err := w.create(path)
+				failure := asSealedError(t, err)
+				checkMessage(failure)
+				if failure.Reason != code || failure.Outcome != SealedOutcomeStopped || readJob(t, path).State != SealedStateSealed {
+					t.Fatal("mismatched create changed the outcome or the job")
+				}
+				posts := w.s.posts()
+				if len(posts) != 1 {
+					t.Fatal("mismatched create was resubmitted")
+				}
+				checkBody := func() {
+					t.Helper()
+					if body, err := os.ReadFile(bodyPathOf(path)); err != nil || !bytes.Equal(body, posts[0]) {
+						t.Fatal("the stored body changed")
+					}
+				}
+				checkBody()
+				unconfirmed, err := w.batches().Open(path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				accepted := mustCreate(t, w, w.path("accepted.sealed.json"))
+				for _, job := range []*SealedBatchJob{unconfirmed, accepted} {
+					saved, err := os.ReadFile(job.JobFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					w.s.queue(&w.s.reads, answerWith(status, errorBody(code, nil)))
+					_, err = job.Refresh(context.Background(), nil)
+					e := asSealedError(t, err)
+					checkMessage(e)
+					if status == http.StatusNotFound {
+						if e.Outcome != SealedOutcomeNotFound || e.Reason != "not_found" || e.ProofOfAcceptance != (job == accepted) {
+							t.Fatal("mismatched 404 lost the job's acceptance state")
+						}
+					} else if e.Outcome != SealedOutcomeStopped || e.Reason != code {
+						t.Fatal("mismatched 400 changed the read outcome")
+					}
+					if data, err := os.ReadFile(job.JobFile); err != nil || !bytes.Equal(data, saved) || len(w.s.posts()) != 2 {
+						t.Fatal("the read changed the job file or resubmitted the batch")
+					}
+				}
+				checkBody()
+			})
+		}
+	}
+}
+
 func TestReadsThatTheGatewayAnswersNo(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("no.sealed.json")
 	job := mustCreate(t, w, path)
+	saved, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
 	for _, c := range []struct {
 		status  int
 		code    string
@@ -1063,8 +1164,15 @@ func TestReadsThatTheGatewayAnswersNo(t *testing.T) {
 	} {
 		w.s.queue(&w.s.reads, answerWith(c.status, errorBody(c.code, nil)))
 		_, err := job.Refresh(context.Background(), nil)
-		if e := asSealedError(t, err); e.Outcome != c.outcome || e.StatusCode != c.status {
+		e := asSealedError(t, err)
+		if e.Outcome != c.outcome || e.StatusCode != c.status || e.Reason != c.code {
 			t.Errorf("%s: %+v", c.code, e)
+		}
+		if c.code == "sealing_key_lost" || c.code == "batch_expired" {
+			checkReadWindowOrLoss(t, c.code, e.Error())
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, saved) || len(w.s.posts()) != 1 {
+				t.Fatal("the read changed the job file or resubmitted the batch")
+			}
 		}
 	}
 	// A 404 for a job the job file proves accepted says so; for one it does

@@ -306,16 +306,19 @@ answers that fetch. When verifying a compact receipt, retry the fetch until
 SHA-256 of the returned bytes matches the receipt's `att_sha256` claim, then
 pass those unchanged bytes to `VerifyReceipt`.
 
-## Batches (a preview)
+## Managed encrypted batches (preview)
+
+This preview covers managed chat completions. Sealed Pool jobs are outside
+the preview. The example shows the intended workflow. This build still
+refuses to seal new requests because live custody verification is incomplete.
 
 `client.Batches()` is the batch API, sealed by default. A **sealed** batch is
 encrypted on this machine, request by request, to a key that exists only
 inside attested gateway enclaves; each answer comes back sealed to a result
 key that this client made and never sends, and signed by the key's epoch. The
 SDK checks the receipt, the final summary and every answer before it shows
-anything. An **unsealed** batch (`CreateUnsealed`) is today's API: protected
-at rest under the gateway's held key, and readable inside an enclave that
-holds the epoch. A batch says which it is in its `sealed` field;
+anything. An **unsealed** batch (`CreateUnsealed`) is encrypted at rest using
+the cloud key service. A batch says which it is in its `sealed` field.
 `provider_native` marks an unsealed batch that was uploaded to a model
 provider as a file for the provider's batch price, which is never done with a
 sealed one.
@@ -373,12 +376,23 @@ file, look for the retained companion under `.sealed-*` beside the job.
 A job already marked accepted cannot be replaced. Private models require
 a verified connection for sealed and unsealed creates.
 
-`Results` checks the summary and every answer before yielding results in
-request order. For a job whose key was lost, `PartialResults` yields the
-answers it can verify and open, each marked partial. It then yields an
-error for each failed answer. Read to the end to collect every report.
-`SealedBatchError.PartialPosition` gives the position in the returned
-list, even when the answer has no usable index.
+**Save finished results before the deadline.** `Results` checks the summary
+and every answer before yielding results in request order. The 28-day read
+window starts at `ended_at` in the signed final summary. At or after the
+cutoff, the gateway returns `410 batch_expired` while the summary is present.
+Once the summary is gone, neither status nor results are guaranteed. Each
+stored object becomes eligible for removal 30 days after its own write.
+Removal time can vary. The preview serves complete results only and has no
+owner deletion operation.
+
+**If you receive `410 sealing_key_lost`**, keep the job file and any saved
+body private. As the owner, contact support with the batch ID to request
+a refund of all charges for the lost job. Do not send the files. If the
+loss is confirmed and you still need results, submit a new batch with a
+new job file. The SDK does not resubmit automatically after this error.
+
+**If a charged item has an error answer**, the owner can request a refund
+for that item by giving support the batch ID and the item index.
 
 The SDK seals with the X-Wing suite (ML-KEM-768 with X25519) when the gateway
 offers it, and with X25519 otherwise; a batch sealed with X25519 loses the

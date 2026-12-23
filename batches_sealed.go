@@ -1068,19 +1068,37 @@ func notTaken(path string, firstSending bool) error {
 		path, http.StatusBadRequest, nil)
 }
 
+const sealedKeyLostMessage = "The gateway reports that the sealing key was lost before the batch finished. " +
+	"Keep the job file and any saved body private. As the owner, contact support with the " +
+	"batch ID to request a refund of all charges for this job. If you still need results " +
+	"after confirming the loss, submit a new batch with a new job file. " +
+	"The SDK will not resubmit automatically."
+
+const sealedExpiredMessage = "The 28-day read window from ended_at has closed. The gateway no longer serves " +
+	"the results. Keep the job file and any results you saved."
+
 // stopped: the gateway said no, and sending the same body again would not
 // help now. After an answer about a key, an access, a route or a size limit
 // on the way, the same bytes may go through later.
 func stopped(outcome createOutcome, reply *sealedReply, path string) error {
 	status := statusOf(reply)
 	hint := ""
-	if outcome.reason == "sealing_key_lost" {
-		hint = " For a lost key, PartialResults fetches the answers that exist."
+	if status == http.StatusGone {
+		switch outcome.reason {
+		case "sealing_key_lost":
+			hint = " " + sealedKeyLostMessage
+		case "batch_expired":
+			hint = " " + sealedExpiredMessage
+		}
 	}
 	again := "sending the same body again would not help, and the SDK does not seal again by itself."
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge:
-		again = "sending the same body again now would not help, and the SDK does not seal again by itself. The job file and the stored body are kept: once that is put right, Resend sends the same bytes again."
+		// A code that belongs to HTTP 410 conflicts with this status.
+		// Keep the files without advising a resend.
+		if outcome.reason != "batch_deleted" && outcome.reason != "batch_expired" && outcome.reason != "sealing_key_lost" {
+			again = "sending the same body again now would not help, and the SDK does not seal again by itself. The job file and the stored body are kept: once that is put right, Resend sends the same bytes again."
+		}
 	}
 	kind := SealedOutcomeStopped
 	if outcome.kind == outcomeGone {
@@ -1200,9 +1218,9 @@ func gone(reply *sealedReply, job jobFile) error {
 	case reply.status == http.StatusGone && code == "batch_deleted":
 		return readError(SealedOutcomeDeleted, code, "the batch was deleted; its answers are gone", reply.status, nil)
 	case reply.status == http.StatusGone && code == "batch_expired":
-		return readError(SealedOutcomeExpired, code, "the answers' 7 days are over; the gateway no longer serves them", reply.status, nil)
+		return readError(SealedOutcomeExpired, code, sealedExpiredMessage, reply.status, nil)
 	case reply.status == http.StatusGone && code == "sealing_key_lost":
-		return readError(SealedOutcomeKeyLost, code, "the batch's key was lost before it ended, so it was given up; PartialResults fetches the answers it had sealed, which are not the whole job", reply.status, nil)
+		return readError(SealedOutcomeKeyLost, code, sealedKeyLostMessage, reply.status, nil)
 	case reply.status == http.StatusNotFound && job.State == SealedStateAccepted:
 		e := readError(SealedOutcomeNotFound, "not_found", "the gateway says it has no such batch, although the job file holds proof, signed by the epoch, that the batch was accepted", reply.status, nil)
 		e.ProofOfAcceptance = true
