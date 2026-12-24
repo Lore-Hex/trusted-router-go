@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+- Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.
 
 - Batches, sealed by default (a preview): `client.Batches()` creates, reads
   and waits for batches. `Create` seals every request on this machine to the
