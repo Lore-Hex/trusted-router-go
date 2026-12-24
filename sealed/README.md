@@ -36,9 +36,14 @@ Sigstore's trusted root is refreshed from its update repository
 (`https://tuf-repo-cdn.sigstore.dev`) by the rules of The Update Framework,
 starting from the framework's root that sigstore-go ships. The requests go over
 the SDK's own transport, and nothing is read from this machine or written to it.
-Within a process, what has verified once, the targets version that a snapshot
-names included, is the least that a later refresh takes, however the earlier one
-ended; only a role whose keys or threshold a new version of the root changes
+
+A process remembers the versions that it verified of the four top-level roles:
+root, timestamp, snapshot and targets. Each is the least that a later refresh
+takes, however the earlier one ended. For the targets that is the version of
+`targets.json`, also one that a verified snapshot named where the file itself
+could not be had. The versions of delegated roles are not remembered, and a
+timestamp or a snapshot that had already expired when it was fetched adds
+nothing. Only a role whose keys or threshold a new version of the root changes
 starts anew, and with the timestamp's the snapshot too, which is how the
 framework recovers from a lost key.
 
