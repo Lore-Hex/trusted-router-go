@@ -10,12 +10,26 @@
   showing one. `Resend`, `Open`, `Refresh`, `Wait`, `Results`,
   `PartialResults` and `Delete` follow the gateway's step 4 rules; a refusal,
   a validation error and an unknown-field answer are each reported plainly.
-  In this preview `Create` refuses to seal at the sealing key's check 4 (the
-  custody list's fetch and Sigstore verification are not built yet), before
-  anything is fetched, written or sent. Sealed batches need Go 1.26 or later
-  (`crypto/hpke`); with an older Go every sealed call returns
-  `ErrSealedBatchesUnavailable`. `CreateUnsealed`, `RetrieveUnsealed` and
-  `DeleteUnsealed` are today's unsealed batches, with every Go.
+  Sealed batches need Go 1.26 or later (`crypto/hpke`); with an older Go every
+  sealed call returns `ErrSealedBatchesUnavailable`. `CreateUnsealed`,
+  `RetrieveUnsealed` and `DeleteUnsealed` are today's unsealed batches, with
+  every Go.
+- `Create` makes all six checks of the sealing key before it seals: the
+  answer's form and limits, the attestation token with Google's key set, the
+  token's binding of the key document, the signed custody list (both trust hosts
+  are asked, and each host's list is verified with that host's own Sigstore
+  bundle), the attested image on that list, and the epoch's seal window. It
+  decides once more at a fresh reading of the clock, in one hold of a lock with
+  the encapsulation, and a process never goes back to an older list than one it
+  accepted. The evidence is fetched over a transport of the SDK's own: https
+  only, no redirect, no proxy and no certificate authority from the environment,
+  10 seconds per fetch, and no credential. Unless every check passes nothing is
+  sealed, written or sent.
+- The new module `github.com/Lore-Hex/trusted-router-go/sealed` verifies the
+  Sigstore bundle of the custody list. A program that creates sealed batches
+  imports it for its effect, as it would a database driver; without it `Create`
+  refuses at check 4 (`sigstore_missing`) before anything is fetched. It needs
+  Go 1.26 and brings Sigstore's library, which this module does not.
 - The sealed batch formats are a port of the gateway's own, checked against
   the shared vectors, which `scripts/sync-sealed-vectors` copies from a
   commit of the gateway repository and records. CI runs them on Go 1.26.

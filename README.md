@@ -9,7 +9,7 @@ The package also exposes the same stable routing/privacy aliases and five
 atomic orchestration builders as the other official SDKs: Synth, Advisor,
 Selector, MapReduce, and Subagent.
 
-Requires Go 1.23 or later; sealed batches need Go 1.26 or later. Raw AMD hardware verification uses Google's go-sev-guest library.
+Requires Go 1.23 or later; sealed batches need Go 1.26 or later, and creating one also needs the module `github.com/Lore-Hex/trusted-router-go/sealed` (see [Managed encrypted batches](#managed-encrypted-batches-preview)). Raw AMD hardware verification uses Google's go-sev-guest library.
 
 - Repository: https://github.com/Lore-Hex/trusted-router-go
 - Homepage: https://trustedrouter.com
@@ -308,20 +308,56 @@ pass those unchanged bytes to `VerifyReceipt`.
 
 ## Managed encrypted batches (preview)
 
-This preview covers managed chat completions. Sealed Pool jobs are outside
-the preview. The example shows the intended workflow. This build still
-refuses to seal new requests because live custody verification is incomplete.
+This preview covers the gateway's four batch endpoints: `/v1/chat/completions`,
+`/v1/responses`, `/v1/messages` and `/v1/embeddings`. Sealed Pool jobs are
+outside the preview: the gateway refuses a sealed create with `Pool` terms
+(`sealed_pool_unavailable`). It also refuses one for an orchestration model,
+such as Fusion (`sealed_model_unavailable`), and an item whose body asks for
+such a model or tool, or for web search, fails and is not charged.
 
-`client.Batches()` is the batch API, sealed by default. A **sealed** batch is
-encrypted on this machine, request by request, to a key that exists only
-inside attested gateway enclaves; each answer comes back sealed to a result
-key that this client made and never sends, and signed by the key's epoch. The
-SDK checks the receipt, the final summary and every answer before it shows
-anything. An **unsealed** batch (`CreateUnsealed`) is encrypted at rest using
-the cloud key service. A batch says which it is in its `sealed` field.
-`provider_native` marks an unsealed batch that was uploaded to a model
-provider as a file for the provider's batch price, which is never done with a
-sealed one.
+While the gateway does not take sealed batches from your account, `Create` says
+so: a `SealedBatchError` with the outcome `SealedOutcomeNotTaken` on the first
+attempt of the call that seals the body, and `SealedOutcomeUncertain` on any
+later attempt and for a stored body, which another instance may have taken
+before.
+
+Creating a sealed batch needs Go 1.26 or later (`crypto/hpke`), and a second
+module, which verifies the Sigstore signature of the list that a sealing key is
+checked against. Import it once, for its effect, in the program that seals, as
+you would a database driver:
+
+```sh
+go get github.com/Lore-Hex/trusted-router-go/sealed
+```
+
+```text
+import _ "github.com/Lore-Hex/trusted-router-go/sealed"
+```
+
+Without that import `Create` refuses to seal, before anything is fetched,
+written or sent, and says which import is missing. Everything else works
+without it: reading, waiting for and sending again a sealed job that exists,
+and unsealed batches. It is a module of its own because Sigstore's library
+needs a newer Go than this one does, and brings many modules that a program
+without sealed batches should not have to build.
+
+`client.Batches()` is the batch API, sealed by default. Every batch says how it
+is protected, in its `sealed` field:
+
+- `sealed: true`: created sealed; its answers are sealed to the customer. Each
+  request is encrypted on your machine to the gateway's sealing key. The checks
+  below establish that when the key's attestation token was minted, an enclave
+  running an image on the signed custody list held the key's private half. Each
+  answer comes back signed by the key's epoch and encrypted to a result key: one
+  the SDK makes on your machine, or one you pass in as `ResultKey` and keep
+  elsewhere. Its public half goes to the gateway in the batch's header; its
+  private half is never sent. The SDK checks the receipt, the final summary and
+  every answer before it shows anything.
+- `sealed: false`: an unsealed batch (`CreateUnsealed`), encrypted at rest using
+  the cloud key service.
+- `provider_native: true`: an unsealed batch that was uploaded to a model
+  provider as a file to get the provider's batch price. Never set on a sealed
+  batch.
 
 ```go
 job, err := client.Batches().Create(ctx, trustedrouter.SealedBatchRequest{
@@ -335,11 +371,11 @@ job, err := client.Batches().Create(ctx, trustedrouter.SealedBatchRequest{
 })
 var sealedErr *trustedrouter.SealedBatchError
 if errors.As(err, &sealedErr) {
-	// Kind and Outcome say what is known: in this preview, that the sealing
-	// key could not be checked, so nothing was sealed.
+	// Kind and Outcome say what is known. With the kind sealing_key nothing
+	// was sealed: Step and Reason name the check of the sealing key.
 	fmt.Println(sealedErr.Kind, sealedErr.Outcome, sealedErr.Message)
 } else if err == nil {
-	// job.Wait(ctx, 24*time.Hour) reads the job until it has ended.
+	// job.Wait(ctx, 26*time.Hour) reads the job until it has ended.
 	status, err := job.Refresh(ctx, nil)
 	if err == nil && status.Ended {
 		for result, err := range job.Results(ctx, nil) {
@@ -353,7 +389,8 @@ if errors.As(err, &sealedErr) {
 ```
 
 **The job file is the job.** `Create` writes it, and the sealed body beside it
-(`orders-2026-12.sealed.body`), before it sends anything; `Batches.Open` loads
+(`orders-2026-12.sealed.body`), before it sends the batch (only the sealing key
+and the evidence for it are fetched earlier); `Batches.Open` loads
 it later, in any process, without the network. It holds the result key's
 private seed in the clear: whoever has the file can read the answers, and
 without it nobody can. The SDK never prints the seed and never puts it into an
@@ -398,13 +435,82 @@ The SDK seals with the X-Wing suite (ML-KEM-768 with X25519) when the gateway
 offers it, and with X25519 otherwise; a batch sealed with X25519 loses the
 protection against a later quantum computer, and nothing else.
 
-Sealed batches are a preview, and need Go 1.26 or later (`crypto/hpke`); with
-an older Go every sealed call returns `ErrSealedBatchesUnavailable`. This
-build cannot yet check the sealing key's custody list (its fetch from the
-trust hosts and its Sigstore verification are not built), so `Create` refuses
-to seal and says so, before anything is fetched, written or sent. Until the
-gateway takes sealed batches, it answers a sealed create as an unknown field,
-which `Create` reports plainly. Unsealed batches work today, with every Go:
+With a Go older than 1.26 every sealed call returns
+`ErrSealedBatchesUnavailable`.
+
+### What `Create` checks before it seals
+
+`Create` gets the sealing key from the API host and checks it before it seals
+anything:
+
+1. The answer of `GET /sealing-key`, read as it arrives: at most 2 MiB as sent
+   and 1 MiB once decoded. The `GET` asks only for the codings this check reads
+   (identity, gzip or deflate). A status other than 200 is refused with its
+   number alone.
+2. The attestation token, with Google's key set, fetched from Google.
+3. The token's binding of the key document: its nonce is the binding of the
+   document's exact bytes.
+4. A custody list. Both trust hosts (`trust.trustedrouter.com` and its mirror
+   `trust.quill.lorehex.co`) are asked for their list and its Sigstore bundle.
+   At least one host's list must verify against that same host's bundle, and
+   the newest list that verifies and is within its times is used. Every list
+   that verifies and meets the rules that no reading of the clock changes is
+   kept for the decision below.
+5. The list authorizes the image that the token attests.
+6. The epoch's seal window, with a minute to spare.
+
+Together, checks 3 and 5 establish that when the token was minted, an enclave
+running an image on the list held the key's private half.
+
+`Create` prepares what can wait before the `GET`: it makes the batch's seal ID
+and the result key (or takes the one you pass in) and serializes the requests.
+Once the checks pass, it decides once more, at a fresh reading of the clock, and
+encapsulates to the epoch's key in the same hold of a lock, with nothing that
+can wait in between. The token and the list must still be within their times.
+The list must still be the newest of those the check kept that are within their
+times then (a list issued more than 5 minutes ahead of the check's clock can be
+within its times by the decision), and the newest this process has accepted; the
+Sigstore root that verified it must still be the one in use. The seal window
+must still have its minute to spare. Once the encapsulation returns, the clock
+is read again and the same rules are applied once more. If a rule fails, the SDK
+discards the encapsulation. Conflicting custody lists with the same issue time
+end the call immediately. For other failures at either decision, the SDK retries
+the key step once from the `GET`. When the decision stands, the SDK releases the
+lock, seals the requests and writes the files. It makes no further checks of the
+evidence for that seal.
+
+What a process saw of the custody lists holds for all of its clients for as long
+as it runs: it never goes back to an older list.
+
+The Sigstore root comes from Sigstore's own update repository, by the rules of
+The Update Framework, starting from the framework's root that the second module
+builds in. A refresh is due 12 hours after one that succeeded, or 10 minutes
+after one that failed, and runs at the next check once it is due; it has 30
+seconds in all. Until a refresh succeeds, the root packaged with the module is
+used. Nothing of it is kept on disk. When a list does not verify under a root
+that may be outdated, the refusal says so.
+
+Google's key set, the trust hosts' lists and bundles and the update of the
+Sigstore root are fetched over a transport of their own, never through
+`Options.HTTPClient` (the `GET /sealing-key` goes the way of the client's other
+calls, without a credential). It follows no redirect, takes no proxy from the
+environment, sends no credential or cookie, and opens a new connection for each
+fetch. Each of its fetches has 10 seconds in all, from the name lookup to the
+end of the body. It trusts the certificate authorities of the operating system,
+and never those that `SSL_CERT_FILE` or `SSL_CERT_DIR` name: on macOS and
+Windows a program built with Go 1.27 or later, which would take them from there,
+refuses at check 2 while either is set. The context you pass to `Create` ends
+every one of these waits.
+
+When a check does not pass, or cannot be made, `Create` returns a
+`SealedBatchError` of the kind `SealedErrorSealingKey`, whose `Step` and
+`Reason` name the check. It has then sealed nothing, leaves no file behind and
+has sent no batch.
+
+### Unsealed batches
+
+Unsealed batches work with every Go. They are encrypted at rest using the cloud
+key service, and their answers are not sealed to you:
 
 ```go
 batch, err := client.Batches().CreateUnsealed(ctx, trustedrouter.UnsealedBatchRequest{
