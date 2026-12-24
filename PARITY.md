@@ -278,8 +278,10 @@ reads and deletion methods remain in the SDKs for compatibility and are
 unavailable in this preview. The job file uses the shared test vectors.
 Cross-SDK checks are still pending.
 
-The six checks of the sealing key, their reasons and the final decision to seal
-are the Python client's, over the same shared vectors.
+The six checks of the sealing key and the final decision to seal follow the
+Python client. Every case of the shared vectors ends in both with the same step
+and reason. The table names the deliberate differences; an input that no vector
+covers may be refused with another reason.
 
 | Python symbol | Go symbol | Notes |
 | --- | --- | --- |
@@ -294,10 +296,12 @@ are the Python client's, over the same shared vectors.
 | `SealedBatchStatus`, `SealedBatchSummary`, `ReplacedBatch`, `SealedBatchResult` | Same names | Go fields; `response` and `error` are `json.RawMessage`. |
 | `ExternalResultKey` | `ExternalResultKey`, `NewExternalResultKey` | Go takes a `crypto/hpke` private key (for example over a hardware key through `hpke.NewDHKEMPrivateKey`). |
 | `SealedBatchError` and its subclasses | `SealedBatchError` | One type: `Kind` (sealing_key, job_file, request, check, create, read) and `Outcome` in place of the classes; `Step`, `Check`, `Index`, `RefusalReason`, `Rule`, `DetailMessage`, `ProofOfAcceptance` and `Replaced` as fields. |
-| `SealingKeyError` (`step`, `reason`) | `SealedBatchError` of the kind `sealing_key` | The same steps and reasons. Go adds `canceled` and `timeout`, for a check that its caller's context ended. |
+| `SealingKeyError` (`step`, `reason`) | `SealedBatchError` of the kind `sealing_key` | The same steps and reasons, but for the differences named here. Go adds `canceled` and `timeout`, for a check that its caller's context ended. |
 | The `trustedrouter[sealed]` extra (`sigstore`) | The module `github.com/Lore-Hex/trusted-router-go/sealed`, imported for its effect | `sigstore_missing` without it, before any fetch. `sigstore-python` and `sigstore-go` are the verifiers. |
 | The trust client's certificate authorities: `certifi` | The operating system's | Neither takes any from the environment. |
 | The Sigstore root's TUF cache on disk | None | Go refreshes over its own transport, in 30 seconds at most, and keeps the versions it verified in memory. No refresh takes metadata older than what an earlier one verified, also where that one went on to fail; only a role whose keys or threshold a new version of the root changes starts anew, and with the timestamp's the snapshot too, which is how the framework recovers from a lost key. |
+| A Sigstore bundle without `messageDigest` | Refused (`invalid_custody_bundle`) | Python leaves it to its verifier. |
+| An integer written `-0` in the signed documents | Refused | Python reads zero. |
 | `SealedCryptoUnavailableError` | `ErrSealedBatchesUnavailable` | Go 1.26's `crypto/hpke` has both suites; only an older Go cannot seal. |
 | `AsyncBatches`, `AsyncSealedBatchJob` | N/A | Go is synchronous with `context.Context` cancellation by design. |
 

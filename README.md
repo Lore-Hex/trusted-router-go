@@ -351,8 +351,7 @@ is protected, in its `sealed` field:
   answer comes back signed by the key's epoch and encrypted to a result key: one
   the SDK makes on your machine, or one you pass in as `ResultKey` and keep
   elsewhere. Its public half goes to the gateway in the batch's header; its
-  private half is never sent. The SDK checks the receipt, the final summary and
-  every answer before it shows anything.
+  private half is never sent. The SDK checks results before it shows them.
 - `sealed: false`: an unsealed batch (`CreateUnsealed`), encrypted at rest using
   the cloud key service.
 - `provider_native: true`: an unsealed batch that was uploaded to a model
@@ -412,6 +411,16 @@ during cleanup and the SDK cannot restore it without overwriting a newer
 file, look for the retained companion under `.sealed-*` beside the job.
 A job already marked accepted cannot be replaced. Private models require
 a verified connection for sealed and unsealed creates.
+
+**What is signed, and what is not.** A job counts as accepted once something
+that the key's epoch signed for it has verified: its receipt, as a rule, and
+where none arrived its final summary or an answer. `Results` yields nothing
+before the signed summary and the whole set of answers have passed their
+checks. While a job runs, the `Status` and the `RequestCounts` that `Refresh`
+returns are the gateway's word: they are not signed, and you get them also
+where the receipt that came with them did not verify (`ReceiptReason` says
+why). Once the job has ended, `Status` is the checked summary's.
+`RequestCounts` is not signed then either; `Summary` has the signed counts.
 
 **Save finished results before the deadline.** `Results` checks the summary
 and every answer before yielding results in request order. The 28-day read
@@ -473,11 +482,12 @@ within its times by the decision), and the newest this process has accepted; the
 Sigstore root that verified it must still be the one in use. The seal window
 must still have its minute to spare. Once the encapsulation returns, the clock
 is read again and the same rules are applied once more. If a rule fails, the SDK
-discards the encapsulation. Conflicting custody lists with the same issue time
-end the call immediately. For other failures at either decision, the SDK retries
-the key step once from the `GET`. When the decision stands, the SDK releases the
-lock, seals the requests and writes the files. It makes no further checks of the
-evidence for that seal.
+discards the encapsulation. A refusal at either decision that fresh evidence can
+change makes the SDK repeat the key step once, from the `GET`. Conflicting
+custody lists with the same issue time end the call immediately, as do a key
+that cannot be sealed to and the end of your context. When the decision stands,
+the SDK releases the lock, seals the requests and writes the files. It makes no
+further checks of the evidence for that seal.
 
 What a process saw of the custody lists holds for all of its clients for as long
 as it runs: it never goes back to an older list.
@@ -486,21 +496,29 @@ The Sigstore root comes from Sigstore's own update repository, by the rules of
 The Update Framework, starting from the framework's root that the second module
 builds in. A refresh is due 12 hours after one that succeeded, or 10 minutes
 after one that failed, and runs at the next check once it is due; it has 30
-seconds in all. Until a refresh succeeds, the root packaged with the module is
-used. Nothing of it is kept on disk. When a list does not verify under a root
-that may be outdated, the refusal says so.
+seconds in all. One that your context ended stays due. Until a refresh succeeds,
+the root packaged with the module is used. Nothing of it is kept on disk. When a
+list does not verify under a root that may be outdated, the refusal says so.
 
 Google's key set, the trust hosts' lists and bundles and the update of the
-Sigstore root are fetched over a transport of their own, never through
-`Options.HTTPClient` (the `GET /sealing-key` goes the way of the client's other
-calls, without a credential). It follows no redirect, takes no proxy from the
+Sigstore root are fetched over a transport of the SDK's own, never through
+`Options.HTTPClient`. It follows no redirect, takes no proxy from the
 environment, sends no credential or cookie, and opens a new connection for each
-fetch. Each of its fetches has 10 seconds in all, from the name lookup to the
-end of the body. It trusts the certificate authorities of the operating system,
-and never those that `SSL_CERT_FILE` or `SSL_CERT_DIR` name: on macOS and
-Windows a program built with Go 1.27 or later, which would take them from there,
-refuses at check 2 while either is set. The context you pass to `Create` ends
-every one of these waits.
+fetch. A fetch has 10 seconds in all, from the name lookup to the end of the
+body, and its connection ends with it. It trusts the certificate authorities of
+the operating system, and never those that `SSL_CERT_FILE` or `SSL_CERT_DIR`
+name: on macOS and Windows a program built with Go 1.27 or later, which would
+take them from there, refuses at check 2 while either is set.
+
+The `GET /sealing-key` goes through `Options.HTTPClient`, as the client's other
+calls do, and through the proxy which that client uses. The SDK gives it no
+credential: not your API key, no cookie, no `Authorization`,
+`Proxy-Authorization` or `X-Api-Key` from your default headers, and not the user
+and password of a base URL that has them. Your other default headers go with it,
+and a `RoundTripper` that you supply runs after the SDK and can still change the
+request.
+
+The context you pass to `Create` ends every one of these waits.
 
 When a check does not pass, or cannot be made, `Create` returns a
 `SealedBatchError` of the kind `SealedErrorSealingKey`, whose `Step` and

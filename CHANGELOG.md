@@ -2,18 +2,21 @@
 
 ## Unreleased
 
-- Batches, sealed by default (a preview): `client.Batches()` creates, reads,
-  waits for and deletes batches. `Create` seals every request on this machine
-  to the gateway's attested sealing key, writes the sealed job file and the
-  sealed body before anything is sent, never seals the same requests again by
-  itself, and checks the receipt, the final summary and every answer before
-  showing one. `Resend`, `Open`, `Refresh`, `Wait`, `Results`,
-  `PartialResults` and `Delete` follow the gateway's step 4 rules; a refusal,
-  a validation error and an unknown-field answer are each reported plainly.
-  Sealed batches need Go 1.26 or later (`crypto/hpke`); with an older Go every
-  sealed call returns `ErrSealedBatchesUnavailable`. `CreateUnsealed`,
-  `RetrieveUnsealed` and `DeleteUnsealed` are today's unsealed batches, with
-  every Go.
+- Batches, sealed by default (a preview): `client.Batches()` creates, reads
+  and waits for batches. `Create` seals every request on this machine to the
+  gateway's attested sealing key, writes the sealed job file and the sealed body
+  before the batch is sent, and never seals the same requests again by itself. A
+  job counts as accepted once its receipt, its final summary or an answer has
+  verified, each of which the key's epoch signs. `Results` checks the summary
+  and the whole set of answers before it yields one; the status and the counts
+  of a job that is running are not signed. `Resend`, `Open`, `Refresh` and
+  `Wait` carry a job on from its file; a refusal, a validation error and an
+  unknown-field answer are each reported plainly. Sealed batches need Go 1.26
+  or later (`crypto/hpke`); with an older Go every sealed call returns
+  `ErrSealedBatchesUnavailable`. `CreateUnsealed` and `RetrieveUnsealed` are
+  today's unsealed batches, with every Go. `PartialResults`, `Delete` and
+  `DeleteUnsealed` are kept for compatibility only: the preview serves complete
+  results only, and the gateway has no route that deletes a batch.
 - `Create` makes all six checks of the sealing key before it seals: the
   answer's form and limits, the attestation token with Google's key set, the
   token's binding of the key document, the signed custody list (both trust hosts
@@ -21,10 +24,12 @@
   bundle), the attested image on that list, and the epoch's seal window. It
   decides once more at a fresh reading of the clock, in one hold of a lock with
   the encapsulation, and a process never goes back to an older list than one it
-  accepted. The evidence is fetched over a transport of the SDK's own: https
-  only, no redirect, no proxy and no certificate authority from the environment,
-  10 seconds per fetch, and no credential. Unless every check passes nothing is
-  sealed, written or sent.
+  accepted. The evidence from Google, the trust hosts and Sigstore is fetched
+  over a transport of the SDK's own: https only, no redirect, no proxy and no
+  certificate authority from the environment, 10 seconds per fetch, and no
+  credential. The key itself is fetched through the client's own HTTP client,
+  to which the SDK gives no credential for it. Unless every check passes nothing
+  is sealed, written or sent.
 - The new module `github.com/Lore-Hex/trusted-router-go/sealed` verifies the
   Sigstore bundle of the custody list. A program that creates sealed batches
   imports it for its effect, as it would a database driver; without it `Create`

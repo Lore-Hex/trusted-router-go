@@ -63,9 +63,10 @@ var ErrSealedBatchesUnavailable = errors.New("trustedrouter: sealed batches need
 // that when the key's attestation token was minted, an enclave running an image
 // on the signed custody list held the key's private half. Each answer comes
 // back sealed to a result key that this client made and never sends, and signed
-// by the key's epoch. The SDK checks the receipt, the final summary and every
-// answer before it shows anything. An unsealed batch is encrypted at rest
-// using the cloud key service. A batch says which it is in its sealed field.
+// by the key's epoch. The SDK checks results before it shows them; the status
+// and the counts of a job that is running are not signed. An unsealed batch is
+// encrypted at rest using the cloud key service. A batch says which it is in
+// its sealed field.
 // The provider_native field marks an unsealed batch uploaded to a model
 // provider as a file for the provider's batch price. A sealed batch is
 // never uploaded this way.
@@ -212,12 +213,13 @@ type SealedBatchStatus struct {
 	// State is the job file's state after the read: sealed, accepted or
 	// refused.
 	State string
-	// Status is the gateway's status of the batch, or the summary's once it
-	// has ended; empty when the answer gave none.
+	// Status is the gateway's status of the batch, which is not signed, or
+	// the summary's once it has ended; empty when the answer gave none.
 	Status string
 	// Ended reports that the job has ended: its final summary verified.
 	Ended bool
 	// RequestCounts are the counts the gateway answered, as it gave them.
+	// They are not signed; the counts in Summary are.
 	RequestCounts map[string]any
 	// Summary is the final summary, after it verified; nil until the job
 	// has ended.
@@ -469,9 +471,9 @@ func (j *SealedBatchJob) State() (string, error) {
 	return sealedState(j)
 }
 
-// Refresh reads the job: its status and counts while it runs (and its
-// receipt, checked, when the job file holds none yet); its summary, checked,
-// once it has ended.
+// Refresh reads the job: its status and counts while it runs, which are not
+// signed (and its receipt, checked, when the job file holds none yet); its
+// summary, checked, once it has ended.
 func (j *SealedBatchJob) Refresh(ctx context.Context, opts *SealedReadOptions) (*SealedBatchStatus, error) {
 	return sealedRefresh(ctx, j, opts)
 }

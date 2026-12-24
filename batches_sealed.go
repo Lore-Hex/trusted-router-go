@@ -18,8 +18,9 @@ package trustedrouter
 //     something the epoch signed for it has verified: the receipt, a final
 //     summary or an answer. A signed refusal says only that one instance
 //     refused the body.
-//   - Everything that comes back is checked before it is shown, and every
-//     answer's size is checked before it is parsed.
+//   - Results are checked before they are shown, and every answer's size is
+//     checked before it is parsed. The status and the counts of a job that is
+//     running are shown as the gateway gives them: nothing signs them.
 //   - The job file is read again before each write of its state: another
 //     process may have written it meanwhile, and a state it holds is never
 //     moved back.
