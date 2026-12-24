@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestVerifiedFloorRequiresAttestedTransport(t *testing.T) {
+	body, err := json.Marshal(map[string]any{"provider": VerifiedProvider()})
+	if err != nil || VerifiedProvider().DataCollection != "deny" {
+		t.Fatalf("unexpected verified preference: %s (%v)", body, err)
+	}
+	for _, spec := range []requestSpec{
+		{body: body},
+		{candidates: []string{"https://api.verified.trustedrouter.com/v1"}},
+		{body: []byte(`{"model":"trustedrouter/verified"}`)},
+		{body: []byte(`{"models":["other/model","nyte/verified:fast"]}`)},
+	} {
+		if !privateInferenceRequested(spec) {
+			t.Fatalf("expected attestation for %+v", spec)
+		}
+	}
+}
+
 func TestStableRoutingAndOrchestrationAliases(t *testing.T) {
 	want := map[string]string{
 		"zdr": ZDRModel, "e2e": E2EModel, "confidential": ConfidentialModel,

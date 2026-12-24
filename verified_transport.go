@@ -55,7 +55,7 @@ func privateInferenceRequested(spec requestSpec) bool {
 		u, err := url.Parse(base)
 		if err == nil {
 			for _, label := range strings.Split(strings.ToLower(u.Hostname()), ".") {
-				if label == "confidential" || label == "trusted" {
+				if label == "verified" || label == "confidential" || label == "trusted" {
 					return true
 				}
 			}
@@ -77,13 +77,14 @@ func privateInferenceRequested(spec requestSpec) bool {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Provider.MinPrivacy)) {
-	case "trusted", "confidential", "max", "maximum", "e2e", "e2ee":
+	case "trusted", "verified", "confidential", "max", "maximum", "e2e", "e2ee":
 		return true
 	}
 	for _, id := range append(r.Models, r.Model) {
 		base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(id)), ":")
 		switch base {
-		case "trustedrouter/trusted", "nyte/trusted", "trustedrouter/e2e", "nyte/e2e", "trustedrouter/confidential", "nyte/confidential":
+		case "trustedrouter/trusted", "nyte/trusted", "trustedrouter/verified", "nyte/verified",
+			"trustedrouter/e2e", "nyte/e2e", "trustedrouter/confidential", "nyte/confidential":
 			return true
 		}
 	}

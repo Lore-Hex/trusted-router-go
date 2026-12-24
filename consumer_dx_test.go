@@ -288,9 +288,12 @@ func downloadArtifact(t *testing.T, artifact string) string {
 	cmd := exec.Command("go", "mod", "download", "-json", modulePath+"@v0.7.0")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=file://"+filepath.ToSlash(proxy), "GOSUMDB=off", "GOMODCACHE="+t.TempDir(), "GOFLAGS=-modcacherw")
-	out, err := cmd.CombinedOutput()
+	// go mod download writes the JSON contract to stdout, diagnostics to stderr.
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("module ZIP download: %v\n%s", err, out)
+		t.Fatalf("module ZIP download: %v\n%s\n%s", err, out, diagnostics.String())
 	}
 	var downloaded struct{ Dir string }
 	if err := json.Unmarshal(out, &downloaded); err != nil {
