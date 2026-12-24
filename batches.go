@@ -461,11 +461,13 @@ func (e *SealedBatchError) Unwrap() error {
 // sealed again by itself. Unless every check of the sealing key passes, nothing
 // is sealed, written or sent. The program needs the module that Batches names.
 //
-// With req.Pool the batch is an order in the Pool. Create does not check the
-// credit for it. If the gateway records a refusal for too little credit, the
-// job ends as failed. If it first records that the time to place the order is
-// over (one hour from the create, or FinishWithin if that is shorter), the job
-// ends as expired. Neither costs anything.
+// With req.Pool the batch is an order in the Pool. Create checks neither the
+// credit for it nor the key's spend limits. If the gateway records a refusal
+// for too little credit, or for the key's total limit, the job ends as failed.
+// If it first records that the time to place the order is over (one hour from
+// the create, or FinishWithin if that is shorter), the job ends as expired. A
+// daily, weekly or monthly limit usually ends it that way too, and then no
+// error names a limit. None of this costs anything.
 func (b *Batches) Create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
 	return sealedCreate(ctx, b, req)
 }
