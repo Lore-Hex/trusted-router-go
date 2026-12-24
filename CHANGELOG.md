@@ -25,7 +25,10 @@
   days, `OnDeadline` `"cancel"`, which has to be given, and confidential
   providers only. Its results can be read for 25 days after `ended_at`, those of
   the other sealed batches for 28. The README says how such an order ends, what
-  it costs and what stays visible.
+  it costs and what stays visible. When the gateway does not take the model or a
+  term, the error names it in `Param` and says what it may be. When the gateway
+  takes no sealed Pool orders from the account now, that is no word on an
+  earlier sending of the same body, and the error says so.
 - `Create` makes all six checks of the sealing key before it seals: the
   answer's form and limits, the attestation token with Google's key set, the
   token's binding of the key document, the signed custody list (both trust hosts

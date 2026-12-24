@@ -138,7 +138,8 @@ type SealedBatchRequest struct {
 	// Model of an order is a grade ("professional", say), and its Endpoint is
 	// any of the four but "/v1/embeddings". BatchPoolTerms says which terms a
 	// sealed order can have. Terms without a valid form are refused before
-	// anything is sealed or sent.
+	// anything is sealed or sent. A term that the gateway does not take ends
+	// Create with the outcome SealedOutcomeStopped, and Param names it.
 	Pool *BatchPoolTerms
 	// OmitCustomIDs leaves the list of custom ids, the one piece of request
 	// content the job file holds, out of it.
@@ -351,8 +352,9 @@ const (
 	SealedOutcomeNotTaken = "not_taken"
 	// SealedOutcomeGone reports HTTP 410 on create. See Reason for the code.
 	SealedOutcomeGone = "gone"
-	// SealedOutcomeStopped: the gateway said no, and sending again would
-	// not help.
+	// SealedOutcomeStopped: the gateway said no, and the SDK does not send
+	// again by itself. The message says whether the same bytes can go later,
+	// once something is put right.
 	SealedOutcomeStopped = "stopped"
 )
 
@@ -401,6 +403,10 @@ type SealedBatchError struct {
 	Outcome string
 	// Reason is a short stable word for the rule or the answer.
 	Reason string
+	// Param is, for a create that the gateway said no to, what the answer was
+	// about, when it named the "model", the "pool" or one of its terms
+	// ("pool.on_deadline", say).
+	Param string
 	// Message says what happened, in plain words.
 	Message string
 	// StatusCode is the HTTP status of the answer concerned, 0 when none.

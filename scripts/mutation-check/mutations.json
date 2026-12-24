@@ -1577,5 +1577,221 @@
     "after": "\t\t\tstatus.ReceiptVerified = false\n",
     "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
     "go": "go1.26"
+  },
+  {
+    "name": "pool-refusal-names-the-term",
+    "file": "batches_sealed.go",
+    "before": "outcome.detail += \", param \" + outcome.param",
+    "after": "outcome.detail += \"\"",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-refusal-keeps-the-param",
+    "file": "batches_sealed.go",
+    "before": "path, status, nil)\n\te.Param = outcome.param\n",
+    "after": "path, status, nil)\n",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-refusal-says-the-rule",
+    "file": "batches_sealed.go",
+    "before": "hint = \" \" + rule + sealedPoolTerms",
+    "after": "hint = \" \" + rule[:0] + sealedPoolTerms",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-refusal-asks-for-a-new-batch",
+    "file": "batches_sealed.go",
+    "before": "hint = \" \" + rule + sealedPoolTerms",
+    "after": "hint = \" \" + rule",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-refused-term-is-final",
+    "file": "batches_sealed.go",
+    "before": "if code == \"sealed_pool_unavailable\" && outcome.param == \"pool\" {",
+    "after": "if code == \"sealed_pool_unavailable\" && outcome.param != \"\" {",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-rule-of-the-price",
+    "file": "batches_sealed.go",
+    "before": ", with at most two decimal places (\"85%\", say). `",
+    "after": ". `",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-rule-of-the-time",
+    "file": "batches_sealed.go",
+    "before": ", as a whole number with s, m, h or d (\"4h\", say), and not \"instant\". `",
+    "after": ", and not \"instant\". `",
+    "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-every-term-has-its-rule",
+    "file": "batches_sealed.go",
+    "before": "case \"pool.min_privacy\":",
+    "after": "case \"pool.privacy\":",
+    "test": "TestWhateverAnErrorNamesHasItsRule",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-model-is-a-grade",
+    "file": "batches_sealed.go",
+    "before": "A Pool order takes a grade as its Model: \"advanced\", \"professional\" or \"efficient\". ",
+    "after": "A Pool order takes another Model. ",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-param-names-the-model",
+    "file": "batches_sealed.go",
+    "before": "case \"model\":",
+    "after": "case \"the model\":",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-param-names-are-closed",
+    "file": "batches_sealed.go",
+    "before": "if _, named := sealedPoolTakes(param); !named {",
+    "after": "if _, named := sealedPoolTakes(param); !named && param == \"\" {",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-rules-are-for-pool-orders",
+    "file": "batches_sealed.go",
+    "before": "case outcome.param != \"\" && outcome.param != \"pool\" && sealedfmt.IsPoolBatch(batchID):",
+    "after": "case outcome.param != \"\" && outcome.param != \"pool\":",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-form-has-no-rule",
+    "file": "batches_sealed.go",
+    "before": "case outcome.param != \"\" && outcome.param != \"pool\" && sealedfmt.IsPoolBatch(batchID):",
+    "after": "case outcome.param != \"\" && sealedfmt.IsPoolBatch(batchID):",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-form-is-not-the-switch",
+    "file": "batches_sealed.go",
+    "before": "if code == \"sealed_pool_unavailable\" && outcome.param == \"pool\" {",
+    "after": "if outcome.param == \"pool\" {",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-without-its-form",
+    "file": "batches_sealed.go",
+    "before": "parsed, err := sealedfmt.PoolTermsFromCreate(pool)\n\t\tif err != nil {",
+    "after": "parsed, err := sealedfmt.PoolTermsFromCreate(pool)\n\t\tif err != nil && len(pool) == 0 {",
+    "test": "TestAPoolWithoutItsFormIsRefusedBeforeAnythingIsSealedOrSent",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-keeps-the-param",
+    "file": "batches_sealed.go",
+    "before": "path, http.StatusBadRequest, nil)\n\te.Param = outcome.param\n",
+    "after": "path, http.StatusBadRequest, nil)\n",
+    "test": "TestAPoolOrderThatIsNotTakenNowCanBeSentLater",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-says-refresh-first",
+    "file": "batches_sealed.go",
+    "before": "\"Open and Refresh the job first, once no other call is working on its job file. The job file and the stored body are kept. \" +",
+    "after": "\"The job file and the stored body are kept. \" +",
+    "test": "TestAPoolOrderThatIsNotTakenNowCanBeSentLater",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-may-exist",
+    "file": "batches_sealed.go",
+    "before": "outcome.kind = outcomePoolNotTaken",
+    "after": "outcome.kind = outcomeStopped",
+    "test": "TestAPoolOrderThatMayHaveBeenTakenBeforeIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-first-attempt-only",
+    "file": "batches_sealed.go",
+    "before": "fresh && attempt == 1 && current.State == SealedStateSealed",
+    "after": "fresh && current.State == SealedStateSealed",
+    "test": "TestAPoolOrderThatMayHaveBeenTakenBeforeIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-fresh-body-only",
+    "file": "batches_sealed.go",
+    "before": "fresh && attempt == 1 && current.State == SealedStateSealed",
+    "after": "attempt == 1 && current.State == SealedStateSealed",
+    "test": "TestAPoolOrderThatMayHaveBeenTakenBeforeIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-promises-no-results",
+    "file": "batches_sealed.go",
+    "before": "\"Open and Refresh the job first, once no other call is working on its job file. \" + sealedMayExist",
+    "after": "\"An order that was taken goes on and can be read. \" + sealedMayExist",
+    "test": "TestAPoolOrderThatMayHaveBeenTakenBeforeIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-warns-of-a-second-charge",
+    "file": "batches_sealed.go",
+    "before": "on its job file. \" + sealedMayExist\n\tif firstSending {",
+    "after": "on its job file. The batch may exist.\"\n\tif firstSending {",
+    "test": "TestAPoolOrderThatMayHaveBeenTakenBeforeIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-rereads-the-job-file",
+    "file": "batches_sealed.go",
+    "before": "current, err := currentJob(path, job.BatchID)\n\t\t\tif err != nil || current.State == SealedStateAccepted {",
+    "after": "current, err := currentJob(path, job.BatchID)\n\t\t\tif err != nil {",
+    "test": "TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-not-taken-after-a-recorded-refusal",
+    "file": "batches_sealed.go",
+    "before": "fresh && attempt == 1 && current.State == SealedStateSealed",
+    "after": "fresh && attempt == 1",
+    "test": "TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "resend-opens-a-detail-with-the-given-key",
+    "file": "batches_sealed.go",
+    "before": "body, r.now().Add(timeout), external, false)",
+    "after": "body, r.now().Add(timeout), nil, false)",
+    "test": "TestTheRequestThatAPoolOrderMayNotContainIsNamedWithTheResultKey",
+    "go": "go1.26"
+  },
+  {
+    "name": "body-missing-says-refresh",
+    "file": "batches_sealed.go",
+    "before": "may exist all the same: Open and Refresh the job to see what the gateway says of it\"",
+    "after": "may exist all the same\"",
+    "test": "TestWithTheBodyGoneARefreshSaysWhatTheGatewayAnswers",
+    "go": "go1.26"
+  },
+  {
+    "name": "repeated-create-is-answered-200",
+    "file": "batches_sealed.go",
+    "before": "case status == http.StatusOK || status == http.StatusAccepted:",
+    "after": "case status == http.StatusAccepted:",
+    "test": "TestARepeatedCreateOfAPoolOrderIsAnsweredWithTheOrderAsItIs",
+    "go": "go1.26"
   }
 ]

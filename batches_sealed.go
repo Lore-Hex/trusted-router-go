@@ -254,6 +254,20 @@ func (reply *sealedReply) code(limit int) string {
 	return batchLabel(code)
 }
 
+// param is error.param of an answer within limit bytes when it names something
+// that the caller gave a create, or "".
+func (reply *sealedReply) param(limit int) string {
+	document, err := sealedfmt.ReadAnswer(reply.body, limit)
+	if err != nil {
+		return ""
+	}
+	param, _ := sealedfmt.ErrorParam(document)
+	if _, named := sealedPoolTakes(param); !named {
+		return ""
+	}
+	return param
+}
+
 // Only short printable labels from unchecked replies enter messages.
 func batchLabel(value string) string {
 	if len(value) > 128 {
@@ -890,7 +904,7 @@ func (r *sealedRuntime) resend(ctx context.Context, path string, external *Exter
 			return nil, createError(SealedOutcomeUncertain, "body_missing", "the stored body is missing and the check for acceptance was stopped", path, 0, cause)
 		}
 		return nil, createError(SealedOutcomeUncertain, "body_missing",
-			"the stored body is gone, so the create cannot be sent again; a read of the batch by its id found nothing that the epoch signed. The batch may exist all the same", path, 0, nil)
+			"the stored body is gone, so the create cannot be sent again; a read of the batch by its id found nothing that the epoch signed. The batch may exist all the same: Open and Refresh the job to see what the gateway says of it", path, 0, nil)
 	}
 	job, err = r.send(ctx, path, job, body, r.now().Add(timeout), external, false)
 	if err != nil {
@@ -998,19 +1012,21 @@ type createOutcome struct {
 	kind       string
 	reason     string
 	detail     string
+	param      string
 	receipt    []byte
 	refusal    []byte
 	retryAfter *float64
 }
 
 const (
-	outcomeAccepted  = "accepted"
-	outcomeRefused   = "refused"
-	outcomeRejected  = "rejected"
-	outcomeNotTaken  = "not_taken"
-	outcomeStopped   = "stopped"
-	outcomeGone      = "gone"
-	outcomeUncertain = "uncertain"
+	outcomeAccepted     = "accepted"
+	outcomeRefused      = "refused"
+	outcomeRejected     = "rejected"
+	outcomeNotTaken     = "not_taken"
+	outcomePoolNotTaken = "pool_not_taken"
+	outcomeStopped      = "stopped"
+	outcomeGone         = "gone"
+	outcomeUncertain    = "uncertain"
 )
 
 // unknownFieldSeal reports today's answer to a field the gateway does not
@@ -1072,7 +1088,15 @@ func classifyCreate(reply *sealedReply, view batchView) createOutcome {
 		if code != "sealed_request_invalid" && unknownFieldSeal(reply) {
 			return createOutcome{kind: outcomeNotTaken, reason: "sealed_batches_not_taken"}
 		}
-		return createOutcome{kind: outcomeStopped, reason: orWord(code, "bad_request"), detail: describe(reply)}
+		outcome := createOutcome{kind: outcomeStopped, reason: orWord(code, "bad_request"), detail: describe(reply),
+			param: reply.param(sealedfmt.MaxRejectedAnswerBytes)}
+		if outcome.param != "" {
+			outcome.detail += ", param " + outcome.param
+		}
+		if code == "sealed_pool_unavailable" && outcome.param == "pool" {
+			outcome.kind = outcomePoolNotTaken
+		}
+		return outcome
 	case status == http.StatusGone:
 		return createOutcome{kind: outcomeGone, reason: orWord(reply.code(maxSealedAnswerBytes), "gone"), detail: describe(reply)}
 	case status == http.StatusTooManyRequests || status >= 500:
@@ -1147,6 +1171,14 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 			return jobFile{}, rejected(reply, view, job, path, external)
 		case outcomeNotTaken:
 			return jobFile{}, notTaken(path, fresh && attempt == 1)
+		case outcomePoolNotTaken:
+			// What another call recorded meanwhile shows a sending of this
+			// body: its acceptance settles it, and a refusal does not.
+			current, err := currentJob(path, job.BatchID)
+			if err != nil || current.State == SealedStateAccepted {
+				return current, err
+			}
+			return jobFile{}, poolNotTaken(outcome, path, fresh && attempt == 1 && current.State == SealedStateSealed)
 		case outcomeStopped, outcomeGone:
 			return jobFile{}, stopped(outcome, reply, path, view.batch.ID)
 		}
@@ -1178,6 +1210,32 @@ func notTaken(path string, firstSending bool) error {
 		path, http.StatusBadRequest, nil)
 }
 
+// poolNotTaken: an instance takes no sealed Pool orders from this account now.
+// It says so to a repeated create too, also when the order exists, since a
+// gateway that stops taking such creates goes on with the orders it has. So
+// after an earlier sending nothing is settled, and a read may tell more: how
+// the order stands, or that the time for reading it is over. This call knows
+// its own attempts and what the job file records, where another sending of the
+// body shows only once something signed has come back for it.
+func poolNotTaken(outcome createOutcome, path string, firstSending bool) error {
+	kind := SealedOutcomeUncertain
+	message := "an instance of the gateway takes no sealed Pool orders from this account now (" + outcome.detail + "). " +
+		"This body may have been sent before, and an earlier sending may have been accepted: " +
+		"Open and Refresh the job first, once no other call is working on its job file. " + sealedMayExist
+	if firstSending {
+		kind = SealedOutcomeStopped
+		message = "the gateway takes no sealed Pool orders from this account now (" + outcome.detail + "). " +
+			"It did not take this sending of the body, and the SDK does not seal again by itself. " +
+			"If anything else may have sent the same body (another call with this job file, or a RoundTripper of your HTTP client that sends a request again), an order may exist: " +
+			"Open and Refresh the job first, once no other call is working on its job file. The job file and the stored body are kept. " +
+			"As long as no acceptance is known, Resend can send the same bytes again once the gateway takes sealed Pool orders. " +
+			"The answer is not signed, so it proves nothing about the batch."
+	}
+	e := createError(kind, outcome.reason, message, path, http.StatusBadRequest, nil)
+	e.Param = outcome.param
+	return e
+}
+
 const sealedKeyLostMessage = "The gateway reports that the sealing key was lost before the batch finished. " +
 	"Keep the job file and any saved body private. As the owner, contact support with the " +
 	"batch ID to request a refund of all charges for this job. If you still need results " +
@@ -1195,19 +1253,44 @@ func sealedExpiredMessage(batchID string) string {
 		"the results. Keep the job file and any results you saved."
 }
 
+// sealedPoolTakes is what the model or a term of a sealed Pool order may be,
+// by the param of the answer that refuses one. named reports that param is
+// something that the caller gave a create: errors name nothing else. "pool" is
+// the block as a whole, or whether such orders are taken at all.
+func sealedPoolTakes(param string) (rule string, named bool) {
+	switch param {
+	case "model":
+		return `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient". `, true
+	case "pool":
+		return "", true
+	case "pool.max_price":
+		return `A Pool order takes as MaxPrice a percentage from "0.01%" to "10000%", with at most two decimal places ("85%", say). `, true
+	case "pool.finish_within":
+		return `A sealed Pool order takes a FinishWithin from 60 seconds to three days, as a whole number with s, m, h or d ("4h", say), and not "instant". `, true
+	case "pool.on_deadline":
+		return `A sealed Pool order needs OnDeadline "cancel". Left empty, it means "spot", which a sealed order cannot have. `, true
+	case "pool.min_privacy":
+		return `A sealed Pool order takes "confidential" as MinPrivacy, or none. `, true
+	}
+	return "", false
+}
+
+const sealedPoolTerms = "The model and the terms are part of what was sealed: to change one, create a new batch with a new job file."
+
 // stopped: the gateway said no, and sending the same body again would not
 // help now. After an answer about a key, an access, a route or a size limit
 // on the way, the same bytes may go through later.
 func stopped(outcome createOutcome, reply *sealedReply, path, batchID string) error {
 	status := statusOf(reply)
 	hint := ""
-	if status == http.StatusGone {
-		switch outcome.reason {
-		case "sealing_key_lost":
-			hint = " " + sealedKeyLostMessage
-		case "batch_expired":
-			hint = " " + sealedExpiredMessage(batchID)
-		}
+	switch {
+	case status == http.StatusGone && outcome.reason == "sealing_key_lost":
+		hint = " " + sealedKeyLostMessage
+	case status == http.StatusGone && outcome.reason == "batch_expired":
+		hint = " " + sealedExpiredMessage(batchID)
+	case outcome.param != "" && outcome.param != "pool" && sealedfmt.IsPoolBatch(batchID):
+		rule, _ := sealedPoolTakes(outcome.param)
+		hint = " " + rule + sealedPoolTerms
 	}
 	again := "sending the same body again would not help, and the SDK does not seal again by itself."
 	switch status {
@@ -1222,7 +1305,9 @@ func stopped(outcome createOutcome, reply *sealedReply, path, batchID string) er
 	if outcome.kind == outcomeGone {
 		kind = SealedOutcomeGone
 	}
-	return createError(kind, outcome.reason, "the gateway said no ("+outcome.detail+"); "+again+hint+" The answer is not signed, so it proves nothing about the batch.", path, status, nil)
+	e := createError(kind, outcome.reason, "the gateway said no ("+outcome.detail+"); "+again+hint+" The answer is not signed, so it proves nothing about the batch.", path, status, nil)
+	e.Param = outcome.param
+	return e
 }
 
 // rejected: the gateway found a request not valid. The detail is shown only

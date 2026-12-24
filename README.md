@@ -504,14 +504,18 @@ none that you leave empty:
 
 `Create` refuses terms without a valid form (no `MaxPrice`, say) before anything
 is sealed or sent, with the kind `SealedErrorRequest`. A term that the gateway
-does not take ends it with the outcome `SealedOutcomeStopped`. The terms are
-part of what was sealed: to change one, create a new batch with a new job file.
+does not take ends it with the outcome `SealedOutcomeStopped`, and the error's
+`Param` names it (`pool.on_deadline`, say). The terms are part of what was
+sealed: to change one, create a new batch with a new job file.
 
-The `Reason` `sealed_pool_unavailable` can be about a term. It can also mean
-that the gateway takes no sealed Pool orders from your account now, and then it
-is the answer to a repeated create too. So if the body may have been sent
-before, an order may exist: `Refresh` the job, once no other call is working on
-its job file.
+When the `Reason` is `sealed_pool_unavailable` and the `Param` is `pool`, the
+gateway instance that answered takes no sealed Pool orders from your account
+now. If the job file already has an acceptance, `Create` and `Resend` return the
+job instead. If the SDK knows that the body may have been sent before, the
+outcome is `SealedOutcomeUncertain`: the earlier sending may have been accepted,
+so `Open` and `Refresh` the job first, once no other call is working on its job
+file. (When the `Reason` is `bad_request`, `pool` is about the form of the
+block.)
 
 The results come all together, once the job has ended. With an active API key,
 and unless the sealing key or an answer was lost or the time for reading is
