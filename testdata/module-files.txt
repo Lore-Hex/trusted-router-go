@@ -28,6 +28,7 @@ batches_sealed_test.go
 batches_standin_test.go
 batches_test.go
 batches_trust.go
+batches_trust_test.go
 batches_unavailable.go
 batches_unavailable_test.go
 batches_vectors_test.go

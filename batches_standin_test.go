@@ -250,8 +250,8 @@ func (c *fakeClock) slept() []time.Duration {
 	return append([]time.Duration(nil), c.pauses...)
 }
 
-// standInChecker hands out the stand-in's current epoch (the trust checks
-// themselves are not built in this preview).
+// standInChecker hands out the stand-in's current epoch, for the tests of what
+// comes after the checks. The checks have their own tests.
 type standInChecker struct {
 	s      *standIn
 	mu     sync.Mutex
@@ -260,7 +260,7 @@ type standInChecker struct {
 
 func (c *standInChecker) ready() error { return nil }
 
-func (c *standInChecker) check(envelope []byte, _ time.Time, suites []string) (checkedSealingKey, error) {
+func (c *standInChecker) check(_ context.Context, envelope []byte, _ time.Time, suites []string) (checkedSealingKey, error) {
 	if !bytes.Equal(envelope, c.s.envelope) {
 		c.s.t.Errorf("the checker was given %q", envelope)
 	}
@@ -270,6 +270,10 @@ func (c *standInChecker) check(envelope []byte, _ time.Time, suites []string) (c
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	return c.s.current.checked(suites), nil
+}
+
+func (c *standInChecker) decide(_ context.Context, _ checkedSealingKey, _ func() time.Time, seal func() error) error {
+	return seal()
 }
 
 // world is a test's stand-in, its clock and its checker, and the runtime of

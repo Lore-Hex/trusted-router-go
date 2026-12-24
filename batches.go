@@ -54,23 +54,32 @@ const (
 // Unsealed batches (Batches.CreateUnsealed) work with every Go.
 var ErrSealedBatchesUnavailable = errors.New("trustedrouter: sealed batches need Go 1.26 or later (crypto/hpke); this build cannot seal or open them. CreateUnsealed makes an unsealed batch")
 
-// Batches is the batch API. Encrypted managed chat completions are in preview.
+// Batches is the batch API: sealed by default (a preview), unsealed with
+// CreateUnsealed. The preview covers managed jobs for the gateway's four batch
+// endpoints.
 //
-// A sealed batch is encrypted on this machine, request by request, to a key
-// that exists only inside attested gateway enclaves; each answer comes back
-// sealed to a result key that this client made and never sends, and signed by
-// the key's epoch. The SDK checks the receipt, the final summary and every
+// A sealed batch is encrypted on this machine, request by request, to the
+// gateway's sealing key. The checks that Create makes before it seals establish
+// that when the key's attestation token was minted, an enclave running an image
+// on the signed custody list held the key's private half. Each answer comes
+// back sealed to a result key that this client made and never sends, and signed
+// by the key's epoch. The SDK checks the receipt, the final summary and every
 // answer before it shows anything. An unsealed batch is encrypted at rest
 // using the cloud key service. A batch says which it is in its sealed field.
 // The provider_native field marks an unsealed batch uploaded to a model
 // provider as a file for the provider's batch price. A sealed batch is
 // never uploaded this way.
 //
-// Sealed batches are a preview. This build cannot yet check the sealing key's
-// custody list (its fetch from the trust hosts and its Sigstore verification
-// are not built), so Create refuses to seal and says so, before anything is
-// fetched, written or sent. Until the gateway takes sealed creates, it answers
-// one as an unknown field, which Create reports plainly.
+// A program that creates sealed batches imports a second module for its
+// effect, as it would a database driver:
+//
+//	import _ "github.com/Lore-Hex/trusted-router-go/sealed"
+//
+// It verifies the Sigstore signature of the custody list. Without it Create
+// refuses to seal and says so, before anything is fetched, written or sent;
+// every other call works. While the gateway does not take sealed creates from
+// the account, it answers one as an unknown field, which Create reports
+// plainly.
 type Batches struct {
 	client  *Client
 	runtime *sealedRuntime
@@ -289,7 +298,9 @@ type SealedBatchResult struct {
 // The kinds of SealedBatchError.
 const (
 	// SealedErrorSealingKey: the sealing key could not be got or checked,
-	// so nothing was sealed. Step is the step of the check (1 to 6).
+	// so nothing was sealed. Step is the step of the check (1 to 6), and
+	// Reason names its rule: sigstore_missing, for one, for a program built
+	// without the module that Batches names.
 	SealedErrorSealingKey = "sealing_key"
 	// SealedErrorJobFile: a job file that is not in its form, does not hold
 	// together, or cannot be written.
@@ -428,12 +439,13 @@ func (e *SealedBatchError) Unwrap() error {
 	return e.Err
 }
 
-// Create seals req.Requests and creates the batch. It gets and checks the
-// sealing key, makes the result key, seals, writes the job file and the
-// sealed body, sends the create, checks the receipt, marks the job file
-// accepted and removes the stored body. A create whose outcome is not known
-// is sent again, the same bytes, for up to req.Timeout; it is never sealed
-// again by itself. In this preview it refuses to seal (see Batches).
+// Create seals req.Requests and creates the batch. It makes the result key and
+// serializes the requests, gets and checks the sealing key, seals, writes the
+// job file and the sealed body, sends the create, checks the receipt, marks the
+// job file accepted and removes the stored body. A create whose outcome is not
+// known is sent again, the same bytes, for up to req.Timeout; it is never
+// sealed again by itself. Unless every check of the sealing key passes, nothing
+// is sealed, written or sent. The program needs the module that Batches names.
 func (b *Batches) Create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
 	return sealedCreate(ctx, b, req)
 }
