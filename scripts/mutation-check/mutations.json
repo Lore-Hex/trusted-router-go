@@ -1021,11 +1021,137 @@
     "go": "go1.26"
   },
   {
-    "name": "refresh-older-metadata",
+    "name": "refresh-older-root",
     "file": "sealed/refresh.go",
-    "before": "if found.before(s.seen) {",
-    "after": "if found.before(versions{}) {",
+    "before": "if root.Version < s.root.Version {",
+    "after": "if false {",
     "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-timestamp",
+    "file": "sealed/refresh.go",
+    "before": "timestamp.Signed.Version < s.timestamp || ",
+    "after": "",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-snapshot",
+    "file": "sealed/refresh.go",
+    "before": " || snapshot.Version < s.snapshot {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-targets",
+    "file": "sealed/refresh.go",
+    "before": "if targets.Signed.Version < s.targets {",
+    "after": "if false {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-renewed-root",
+    "file": "sealed/refresh.go",
+    "before": "return one != nil && other != nil && ",
+    "after": "return false && ",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-same-threshold",
+    "file": "sealed/refresh.go",
+    "before": "one.Threshold == other.Threshold && ",
+    "after": "",
+    "test": "TestTheKeysOfARoleAreTheSame",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot = 0, 0",
+    "after": "s.snapshot = 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys-snapshot",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot = 0, 0",
+    "after": "s.timestamp = 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-snapshot-keys",
+    "file": "sealed/refresh.go",
+    "before": "\t\tif !sameKeys(s.root, root, metadata.SNAPSHOT) {\n\t\t\ts.snapshot = 0\n\t\t}\n",
+    "after": "",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-targets-keys",
+    "file": "sealed/refresh.go",
+    "before": "\t\tif !sameKeys(s.root, root, metadata.TARGETS) {\n\t\t\ts.targets = 0\n\t\t}\n",
+    "after": "",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-failed-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "after": "\tif refreshErr != nil {\n\t\treturn nil, refreshErr\n\t}\n\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-failed-target-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\t_, rootJSON, err := update.DownloadTarget(target, \"\", \"\")\n\tif err != nil {\n",
+    "after": "\t_, rootJSON, err := update.DownloadTarget(target, \"\", \"\")\n\tif err != nil {\n\t\ts.seen = seen{}\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-keeps-nothing",
+    "file": "sealed/refresh.go",
+    "before": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err\n\t}\n\t// What was verified",
+    "after": "\t// What was verified",
+    "test": "TestARefreshThatItsCallerEnded",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-late",
+    "file": "sealed/refresh.go",
+    "before": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err // It came too late to be used.\n\t}\n",
+    "after": "",
+    "test": "TestARefreshThatItsCallerEnded",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-no-local-metadata",
+    "file": "sealed/refresh.go",
+    "before": "\tsettings.LocalMetadataDir = noDirectory\n",
+    "after": "",
+    "test": "TestARefreshFollowsTheUpdateFramework",
     "dir": "sealed",
     "go": "go1.26"
   },

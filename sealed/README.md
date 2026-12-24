@@ -36,7 +36,11 @@ Sigstore's trusted root is refreshed from its update repository
 (`https://tuf-repo-cdn.sigstore.dev`) by the rules of The Update Framework,
 starting from the framework's root that sigstore-go ships. The requests go over
 the SDK's own transport, and nothing is read from this machine or written to it.
-Within a process a refresh never goes back to older metadata.
+Within a process no refresh takes metadata older than what an earlier one
+verified, also where that one went on to fail; only a role whose keys or
+threshold a new version of the root changes starts anew, and with the
+timestamp's the snapshot too, which is how the framework recovers from a lost
+key.
 
 Until a refresh has succeeded, `trusted_root.json` is used. It is the production
 root of that repository, as sigstore-python 4.5.1 packages it, with the SHA-256

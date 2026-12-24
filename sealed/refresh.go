@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 	"github.com/theupdateframework/go-tuf/v2/metadata/config"
+	"github.com/theupdateframework/go-tuf/v2/metadata/trustedmetadata"
 	"github.com/theupdateframework/go-tuf/v2/metadata/updater"
 )
 
@@ -28,11 +30,13 @@ const (
 	noDirectory = "\x00"
 )
 
+// errOlder refuses metadata older than this process has seen.
+var errOlder = errors.New("the update repository went back to older metadata")
+
 // source is this process's sigstorelink.Source.
 type source struct {
-	mu sync.Mutex
-	// seen are the versions that the last successful refresh ended with.
-	seen versions
+	mu   sync.Mutex
+	seen seen
 }
 
 // Packaged implements sigstorelink.Source.
@@ -71,8 +75,17 @@ func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repo
 	if err != nil {
 		return nil, err
 	}
-	if err := update.Refresh(); err != nil {
+	refreshErr := update.Refresh()
+	// Nothing is kept once the caller has left, however far the refresh came.
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// What was verified stays seen, also where the refresh fails after it.
+	if err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {
+		return nil, err
+	}
+	if refreshErr != nil {
+		return nil, refreshErr
 	}
 	target, err := update.GetTargetInfo(rootTarget)
 	if err != nil {
@@ -82,15 +95,13 @@ func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repo
 	if err != nil {
 		return nil, err
 	}
-	found := versionsOf(update)
-	if found.before(s.seen) {
-		return nil, errors.New("the update repository went back to older metadata")
-	}
 	refreshed, err := newTrustedRoot(rootJSON)
 	if err != nil {
 		return nil, err
 	}
-	s.seen = found
+	if err := ctx.Err(); err != nil {
+		return nil, err // It came too late to be used.
+	}
 	return refreshed, nil
 }
 
@@ -114,28 +125,58 @@ func (f repositoryFetcher) DownloadFile(url string, limit int64, _ time.Duration
 	return body, nil
 }
 
-// versions are the versions of the repository's metadata. The framework has a
-// client keep them from one update to the next and refuse older ones. The
-// updater does it with files in a cache, which this package does not have.
-type versions struct {
-	root, timestamp, snapshot, targets int64
+// seen is what this process verified of the repository's metadata: the newest
+// root, and the least version that each other role may have now. The framework
+// has a client keep them from one update to the next. The updater does it with
+// files in a cache, which this package does not have.
+type seen struct {
+	root                         metadata.RootType
+	timestamp, snapshot, targets int64
 }
 
-func versionsOf(update *updater.Updater) versions {
-	trusted := update.GetTrustedMetadataSet()
-	return versions{
-		root:      trusted.Root.Signed.Version,
-		timestamp: trusted.Timestamp.Signed.Version,
-		snapshot:  trusted.Snapshot.Signed.Version,
-		targets:   trusted.Targets[metadata.TARGETS].Signed.Version,
+// keep holds what an update verified, as far as it came, against what was
+// seen before, and remembers it up to the first that is older. Under a new
+// version of the root a role with the same keys and threshold keeps its least
+// version, and one whose keys changed starts anew (with the timestamp's keys
+// the snapshot too): that is how the framework recovers from a lost key.
+func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
+	root := verified.Root.Signed
+	if root.Version < s.root.Version {
+		return errOlder
 	}
+	if root.Version > s.root.Version {
+		if !sameKeys(s.root, root, metadata.TIMESTAMP) {
+			s.timestamp, s.snapshot = 0, 0
+		}
+		if !sameKeys(s.root, root, metadata.SNAPSHOT) {
+			s.snapshot = 0
+		}
+		if !sameKeys(s.root, root, metadata.TARGETS) {
+			s.targets = 0
+		}
+		s.root = root
+	}
+	if timestamp := verified.Timestamp; timestamp != nil {
+		// The timestamp names the current snapshot. The updater takes no
+		// other, but may not have come as far as to fetch it.
+		snapshot := timestamp.Signed.Meta[metadata.SNAPSHOT+".json"]
+		if snapshot == nil || timestamp.Signed.Version < s.timestamp || snapshot.Version < s.snapshot {
+			return errOlder
+		}
+		s.timestamp, s.snapshot = timestamp.Signed.Version, snapshot.Version
+	}
+	if targets := verified.Targets[metadata.TARGETS]; targets != nil {
+		if targets.Signed.Version < s.targets {
+			return errOlder
+		}
+		s.targets = targets.Signed.Version
+	}
+	return nil
 }
 
-// before reports whether v is older than seen. A newer root may start the
-// other versions again: that is how the repository recovers from a lost key.
-func (v versions) before(seen versions) bool {
-	if v.root != seen.root {
-		return v.root < seen.root
-	}
-	return v.timestamp < seen.timestamp || v.snapshot < seen.snapshot || v.targets < seen.targets
+// sameKeys reports whether role has the same keys and threshold in two roots.
+func sameKeys(a, b metadata.RootType, role string) bool {
+	one, other := a.Roles[role], b.Roles[role]
+	ids := func(r *metadata.Role) []string { return slices.Compact(slices.Sorted(slices.Values(r.KeyIDs))) }
+	return one != nil && other != nil && one.Threshold == other.Threshold && slices.Equal(ids(one), ids(other))
 }

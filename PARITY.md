@@ -297,7 +297,7 @@ are the Python client's, over the same shared vectors.
 | `SealingKeyError` (`step`, `reason`) | `SealedBatchError` of the kind `sealing_key` | The same steps and reasons. Go adds `canceled` and `timeout`, for a check that its caller's context ended. |
 | The `trustedrouter[sealed]` extra (`sigstore`) | The module `github.com/Lore-Hex/trusted-router-go/sealed`, imported for its effect | `sigstore_missing` without it, before any fetch. `sigstore-python` and `sigstore-go` are the verifiers. |
 | The trust client's certificate authorities: `certifi` | The operating system's | Neither takes any from the environment. |
-| The Sigstore root's TUF cache on disk | None | Go refreshes over its own transport, in 30 seconds at most, and keeps the versions it saw in memory. |
+| The Sigstore root's TUF cache on disk | None | Go refreshes over its own transport, in 30 seconds at most, and keeps the versions it verified in memory. No refresh takes metadata older than what an earlier one verified, also where that one went on to fail; only a role whose keys or threshold a new version of the root changes starts anew, and with the timestamp's the snapshot too, which is how the framework recovers from a lost key. |
 | `SealedCryptoUnavailableError` | `ErrSealedBatchesUnavailable` | Go 1.26's `crypto/hpke` has both suites; only an older Go cannot seal. |
 | `AsyncBatches`, `AsyncSealedBatchJob` | N/A | Go is synchronous with `context.Context` cancellation by design. |
 
