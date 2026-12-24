@@ -403,9 +403,9 @@ type SealedBatchError struct {
 	// Outcome is, for a create or a read, one of the SealedOutcome
 	// constants.
 	Outcome string
-	// Reason is a short stable word for the rule or the answer. The code that
-	// the gateway gave is there only when the SDK knows it; any other is
-	// "unknown_code".
+	// Reason is a short stable word for the rule or the answer. Where it is the
+	// code that the gateway gave, it is one that the SDK knows, or
+	// "unknown_code" for any other.
 	Reason string
 	// Param is, for a create that the gateway said no to, what the answer was
 	// about, when it named the "model", the "pool" or one of its terms

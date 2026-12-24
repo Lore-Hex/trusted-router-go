@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 (unreleased)
+## 0.9.0
 
 - Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on
   `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, with a grade as the
@@ -16,8 +16,9 @@
   ends 25 days after `ended_at`. They said 28, which is right for the other
   sealed batches.
 - An error of a sealed batch names only the codes and the statuses that the SDK
-  knows, because nobody signs them. Any other code is `unknown_code` as the
-  `Reason`, and any other status is "unknown".
+  knows, because nobody signs them. Where its `Reason` is the code of an answer,
+  any other code is `unknown_code`; any other status is "unknown".
+- The shared vectors have two Pool jobs that the gateway's own code made.
 
 ## 0.8.0
 

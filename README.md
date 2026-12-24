@@ -428,8 +428,9 @@ are the gateway's word: they are not signed, and you get them also where the
 receipt that came with them did not verify (`ReceiptReason` says why). Once the
 job has ended, `Status` is the checked summary's. `RequestCounts` is not signed
 then either; `Summary` has the signed counts. An error names the code of an
-answer or the status of a batch only when the SDK knows it. For any other it says
-`unknown_code` (as the `Reason`) or "unknown".
+answer or the status of a batch only when the SDK knows it. Where its `Reason` is
+the code of the answer, any other code is `unknown_code`; any other status is
+"unknown".
 
 **Save finished results before the deadline.** `Results` yields the answers in
 request order. The read window is 28 days, or 25 for a Pool order, and starts at

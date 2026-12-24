@@ -1565,8 +1565,8 @@
   {
     "name": "answer-general-codes-are-known",
     "file": "batches_sealed.go",
-    "before": "\"rate_limit_exceeded\", \"request_body_too_large\",",
-    "after": "\"request_body_too_large\",",
+    "before": "\"request_body_too_large\", ",
+    "after": "",
     "test": "TestTheCodesAndStatusesThatAnErrorCanName",
     "go": "go1.26"
   },
