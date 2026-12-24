@@ -244,14 +244,50 @@ func (r *sealedRuntime) exchange(ctx context.Context, method, path string, heade
 	return &sealedReply{status: resp.StatusCode, header: resp.Header.Clone(), body: data}, nil
 }
 
-// code is error.code of an answer within limit bytes, or "".
+// Nobody signs the code or the status of an answer, so an error repeats only
+// those that the SDK knows. sealedCodes are the codes: the batch routes' own,
+// and after them the gateway's general ones. Any other code is sealedUnknownCode
+// in an error.
+var sealedCodes = []string{
+	"bad_request", "batch_creates_closed", "batch_deleted", "batch_expired", "batch_format_newer", "batch_format_old",
+	"batch_id_conflict", "batch_not_finished", "batch_state_invalid", "batch_too_large", "invalid_api_key", "not_found",
+	"pool_rule_refused", "pool_unavailable", "result_key_unusable", "sealed_header_required", "sealed_model_unavailable",
+	"sealed_pool_unavailable", "sealed_request_invalid", "sealed_request_rejected", "sealing_key_expired",
+	"sealing_key_lost", "sealing_key_unavailable", "sealing_key_unknown", "unsupported_endpoint",
+
+	"batch_unavailable", "control_plane_unavailable", "forbidden", "internal_error", "invalid_json", "invalid_request",
+	"rate_limit_exceeded", "request_body_too_large", "request_failed", "request_headers_too_large", "request_read_failed",
+	"service_unavailable", "unauthorized", "upstream_error", "upstream_timeout",
+}
+
+const sealedUnknownCode = "unknown_code"
+
+// sealedStatuses are the statuses of a batch that an error can name.
+var sealedStatuses = []string{
+	"validating", "in_progress", "finalizing", "completed", "failed", "expired", "cancelling", "cancelled",
+}
+
+// namedStatus is a batch's unsigned status as an error tells it: "unknown" when
+// there is none, or one that is not in sealedStatuses.
+func namedStatus(status string) string {
+	if slices.Contains(sealedStatuses, status) {
+		return status
+	}
+	return "unknown"
+}
+
+// code is error.code of an answer within limit bytes: "" when the answer gives
+// none, and sealedUnknownCode for one that is not in sealedCodes.
 func (reply *sealedReply) code(limit int) string {
 	document, err := sealedfmt.ReadAnswer(reply.body, limit)
 	if err != nil {
 		return ""
 	}
-	code, _ := sealedfmt.ErrorCode(document)
-	return batchLabel(code)
+	code, given := sealedfmt.ErrorCode(document)
+	if given && !slices.Contains(sealedCodes, code) {
+		return sealedUnknownCode
+	}
+	return code
 }
 
 // param is error.param of an answer within limit bytes when it names something
@@ -268,7 +304,8 @@ func (reply *sealedReply) param(limit int) string {
 	return param
 }
 
-// Only short printable labels from unchecked replies enter messages.
+// batchLabel is what SealedBatchStatus.Status shows of an unsigned status: a
+// short printable label, or nothing. An error says less: see namedStatus.
 func batchLabel(value string) string {
 	if len(value) > 128 {
 		return ""
@@ -296,10 +333,14 @@ func describe(reply *sealedReply) string {
 	if reply == nil {
 		return "no answer"
 	}
-	if code := reply.code(maxSealedAnswerBytes); code != "" {
+	switch code := reply.code(maxSealedAnswerBytes); code {
+	case "":
+		return strconv.Itoa(reply.status)
+	case sealedUnknownCode:
+		return strconv.Itoa(reply.status) + " with a code that this SDK does not name"
+	default:
 		return strconv.Itoa(reply.status) + " " + code
 	}
-	return strconv.Itoa(reply.status)
 }
 
 // notSent reports a refusal by this SDK before anything was sent: the
@@ -1019,14 +1060,15 @@ type createOutcome struct {
 }
 
 const (
-	outcomeAccepted     = "accepted"
-	outcomeRefused      = "refused"
-	outcomeRejected     = "rejected"
-	outcomeNotTaken     = "not_taken"
-	outcomePoolNotTaken = "pool_not_taken"
-	outcomeStopped      = "stopped"
-	outcomeGone         = "gone"
-	outcomeUncertain    = "uncertain"
+	outcomeAccepted        = "accepted"
+	outcomeRefused         = "refused"
+	outcomeRejected        = "rejected"
+	outcomeNotTaken        = "not_taken"
+	outcomePoolNotTaken    = "pool_not_taken"
+	outcomePoolTermRefused = "pool_term_refused"
+	outcomeStopped         = "stopped"
+	outcomeGone            = "gone"
+	outcomeUncertain       = "uncertain"
 )
 
 // unknownFieldSeal reports today's answer to a field the gateway does not
@@ -1093,8 +1135,14 @@ func classifyCreate(reply *sealedReply, view batchView) createOutcome {
 		if outcome.param != "" {
 			outcome.detail += ", param " + outcome.param
 		}
-		if code == "sealed_pool_unavailable" && outcome.param == "pool" {
-			outcome.kind = outcomePoolNotTaken
+		if outcome.param != "" && sealedfmt.IsPoolBatch(view.batch.ID) {
+			// Only the error of a Pool order says what to do about one.
+			switch {
+			case outcome.param != "pool":
+				outcome.kind = outcomePoolTermRefused
+			case code == "sealed_pool_unavailable":
+				outcome.kind = outcomePoolNotTaken
+			}
 		}
 		return outcome
 	case status == http.StatusGone:
@@ -1171,12 +1219,15 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 			return jobFile{}, rejected(reply, view, job, path, external)
 		case outcomeNotTaken:
 			return jobFile{}, notTaken(path, fresh && attempt == 1)
-		case outcomePoolNotTaken:
+		case outcomePoolNotTaken, outcomePoolTermRefused:
 			// What another call recorded meanwhile shows a sending of this
 			// body: its acceptance settles it, and a refusal does not.
 			current, err := currentJob(path, job.BatchID)
 			if err != nil || current.State == SealedStateAccepted {
 				return current, err
+			}
+			if outcome.kind == outcomePoolTermRefused {
+				return jobFile{}, stopped(outcome, reply, path, view.batch.ID)
 			}
 			return jobFile{}, poolNotTaken(outcome, path, fresh && attempt == 1 && current.State == SealedStateSealed)
 		case outcomeStopped, outcomeGone:
@@ -1260,7 +1311,7 @@ func sealedExpiredMessage(batchID string) string {
 func sealedPoolTakes(param string) (rule string, named bool) {
 	switch param {
 	case "model":
-		return `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient". `, true
+		return `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient", with or without "trustedrouter/" in front. `, true
 	case "pool":
 		return "", true
 	case "pool.max_price":
@@ -1288,7 +1339,7 @@ func stopped(outcome createOutcome, reply *sealedReply, path, batchID string) er
 		hint = " " + sealedKeyLostMessage
 	case status == http.StatusGone && outcome.reason == "batch_expired":
 		hint = " " + sealedExpiredMessage(batchID)
-	case outcome.param != "" && outcome.param != "pool" && sealedfmt.IsPoolBatch(batchID):
+	case outcome.kind == outcomePoolTermRefused:
 		rule, _ := sealedPoolTakes(outcome.param)
 		hint = " " + rule + sealedPoolTerms
 	}
@@ -1739,7 +1790,7 @@ func (r *sealedRuntime) wait(ctx context.Context, path, expectedID string, timeo
 		delay := max(pause, status.RetryAfter)
 		pause = min(pause*3/2, sealedWaitLastPause)
 		if r.now().Add(delay).After(deadline) {
-			return nil, stop(readError(SealedOutcomeTimeout, "timeout", "the job had not ended when the time allowed was over (its status was "+orWord(status.Status, "unknown")+")", 0, nil))
+			return nil, stop(readError(SealedOutcomeTimeout, "timeout", "the job had not ended when the time allowed was over (its status was "+namedStatus(status.Status)+")", 0, nil))
 		}
 		if err := r.sleep(ctx, delay); err != nil {
 			return nil, stop(readError(SealedOutcomeTimeout, stoppedReason(err, ""), "the wait was stopped", 0, err))
@@ -1917,14 +1968,11 @@ func (r *sealedRuntime) checkedAnswers(ctx context.Context, path, expectedID str
 		return view, key, nil, nil
 	}
 	if !ended {
-		status := "unknown"
+		var status string
 		if raw := document["status"]; len(raw) > 0 && raw[0] == '"' {
-			var value string
-			if json.Unmarshal(raw, &value) == nil && value != "" {
-				status = batchLabel(value)
-			}
+			_ = json.Unmarshal(raw, &status) //nolint:errcheck,gosec // G104: a JSON string as read; an empty status is none.
 		}
-		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(status)+"); its answers are served once it has", 0, nil)
+		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(namedStatus(status))+"); its answers are served once it has", 0, nil)
 	}
 	var set sealedfmt.CheckedSet
 	summary, answers, err := sealedfmt.FinishedParts(document)

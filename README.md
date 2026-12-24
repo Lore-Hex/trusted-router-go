@@ -311,9 +311,9 @@ pass those unchanged bytes to `VerifyReceipt`.
 This preview covers the gateway's four batch endpoints: `/v1/chat/completions`,
 `/v1/responses`, `/v1/messages` and `/v1/embeddings`. The first three also take
 [sealed Pool orders](#sealed-pool-orders). For now the gateway refuses a sealed
-create for an orchestration model, such as Fusion (`sealed_model_unavailable`).
-An item whose body asks for such a model or tool, or for web search, fails and
-is not charged (in a Pool order, the gateway refuses the whole batch).
+create for an orchestration model, such as Fusion. An item whose body asks for
+such a model or tool, or for web search, fails and is not charged (in a Pool
+order, the gateway refuses the whole batch).
 
 While the gateway does not take sealed batches from your account, `Create` says
 so: a `SealedBatchError` with the outcome `SealedOutcomeNotTaken` on the first
@@ -427,7 +427,9 @@ While a job runs, the `Status` and the `RequestCounts` that `Refresh` returns
 are the gateway's word: they are not signed, and you get them also where the
 receipt that came with them did not verify (`ReceiptReason` says why). Once the
 job has ended, `Status` is the checked summary's. `RequestCounts` is not signed
-then either; `Summary` has the signed counts.
+then either; `Summary` has the signed counts. An error names the code of an
+answer or the status of a batch only when the SDK knows it. For any other it says
+`unknown_code` (as the `Reason`) or "unknown".
 
 **Save finished results before the deadline.** `Results` yields the answers in
 request order. The read window is 28 days, or 25 for a Pool order, and starts at
@@ -492,7 +494,8 @@ for result, err := range job.Results(ctx, nil) { // each has a Response or an Er
 For now the gateway takes these terms. The SDK sends them as you give them, and
 none that you leave empty:
 
-- `MaxPrice` is a percentage from `"0.01%"` to `"10000%"`.
+- `MaxPrice` is a percentage from `"0.01%"` to `"10000%"`, with at most two
+  decimal places.
 - `FinishWithin` is from 60 seconds to three days (`"90s"` or `"3d"`, say), and
   not `"instant"`. It counts from when the order is placed, which can be up to
   an hour after the create.
@@ -511,11 +514,11 @@ sealed: to change one, create a new batch with a new job file.
 When the `Reason` is `sealed_pool_unavailable` and the `Param` is `pool`, the
 gateway instance that answered takes no sealed Pool orders from your account
 now. If the job file already has an acceptance, `Create` and `Resend` return the
-job instead. If the SDK knows that the body may have been sent before, the
-outcome is `SealedOutcomeUncertain`: the earlier sending may have been accepted,
-so `Open` and `Refresh` the job first, once no other call is working on its job
-file. (When the `Reason` is `bad_request`, `pool` is about the form of the
-block.)
+job instead, as they do when the model or a term is refused. If the SDK knows
+that the body may have been sent before, the outcome is
+`SealedOutcomeUncertain`: the earlier sending may have been accepted, so `Open`
+and `Refresh` the job first, once no other call is working on its job file.
+(When the `Reason` is `bad_request`, `pool` is about the form of the block.)
 
 The results come all together, once the job has ended. With an active API key,
 and unless the sealing key or an answer was lost or the time for reading is
@@ -531,12 +534,13 @@ answer for every request:
   error. `Create` checks neither your credit nor your key's spend limits. With
   too little credit for the hold (below), the error is
   `pool_insufficient_balance`. With a hold above what is left of the key's total
-  limit, it is `key_limit_exceeded`. If the gateway first records that the time
-  to place the order is over (one hour from the create, or `FinishWithin` if
-  that is shorter), the job ends as `expired`. A hold above what is left of a
-  daily, weekly or monthly limit usually ends it that way too, even if it is
-  above the total limit as well, and then no error names a limit. None of this
-  costs anything.
+  limit, it is `key_limit_exceeded`. When Pool cannot hold orders against the
+  key's limits right now, it is `pool_key_capped`. If the gateway first records
+  that the time to place the order is over (one hour from the create, or
+  `FinishWithin` if that is shorter), the job ends as `expired`. A hold above
+  what is left of a daily, weekly or monthly limit usually ends it that way too,
+  even if it is above the total limit as well, and then no error names a limit.
+  None of this costs anything.
 
 An order runs for at most `FinishWithin` and 25 hours, counted from the create.
 The summary normally comes right after the order's end, and later if the gateway
@@ -547,7 +551,13 @@ new job file. What was charged already can be charged again.
 
 The worst case at your `MaxPrice` is held from your credits when the order is
 placed. You are charged for the tokens that ran, at the price of the round that
-ran them, and the rest of the hold is released when the order is final.
+ran them, and the rest of the hold is released when the order is final. A
+request can run a second time, when the gateway was interrupted before it
+recorded the first answer: nothing is charged for that first run. The summary's
+`CostMicrodollars` is what the job had recorded as settled. In the rare case that
+the confirmation of a settlement never reached the job, you were charged more
+than it says.
+
 Disabling the API key does not cancel an order, but `Refresh`, `Wait` and
 `Results` can then fail.
 

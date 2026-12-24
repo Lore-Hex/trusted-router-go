@@ -1531,6 +1531,70 @@
     "go": "go1.26"
   },
   {
+    "name": "answer-code-only-when-known",
+    "file": "batches_sealed.go",
+    "before": "if given && !slices.Contains(sealedCodes, code) {",
+    "after": "if given && batchLabel(code) == \"\" {",
+    "test": "TestWordsThatOnlyAnAnswerSaysGetIntoNoError",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-unknown-code-is-not-a-missing-one",
+    "file": "batches_sealed.go",
+    "before": "\t\treturn sealedUnknownCode\n",
+    "after": "\t\treturn \"\"\n",
+    "test": "TestWordsThatOnlyAnAnswerSaysGetIntoNoError",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-unknown-code-in-the-sdks-words",
+    "file": "batches_sealed.go",
+    "before": "\" with a code that this SDK does not name\"",
+    "after": "\" \" + code",
+    "test": "TestWordsThatOnlyAnAnswerSaysGetIntoNoError",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-empty-code-is-unknown",
+    "file": "batches_sealed.go",
+    "before": "if given && !slices.Contains(sealedCodes, code) {",
+    "after": "if given && code != \"\" && !slices.Contains(sealedCodes, code) {",
+    "test": "TestTheCodesAndStatusesThatAnErrorCanName",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-general-codes-are-known",
+    "file": "batches_sealed.go",
+    "before": "\"rate_limit_exceeded\", \"request_body_too_large\",",
+    "after": "\"request_body_too_large\",",
+    "test": "TestTheCodesAndStatusesThatAnErrorCanName",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-statuses-are-known",
+    "file": "batches_sealed.go",
+    "before": "\"finalizing\", \"completed\", \"failed\", \"expired\", \"cancelling\", \"cancelled\",",
+    "after": "\"finalizing\", \"completed\", \"failed\", \"expired\", \"cancelled\",",
+    "test": "TestTheCodesAndStatusesThatAnErrorCanName",
+    "go": "go1.26"
+  },
+  {
+    "name": "wait-tells-a-status-only-when-known",
+    "file": "batches_sealed.go",
+    "before": "namedStatus(status.Status)",
+    "after": "orWord(status.Status, \"unknown\")",
+    "test": "TestWordsThatOnlyAnAnswerSaysGetIntoNoError",
+    "go": "go1.26"
+  },
+  {
+    "name": "results-tell-a-status-only-when-known",
+    "file": "batches_sealed.go",
+    "before": "strconv.Quote(namedStatus(status))",
+    "after": "strconv.Quote(batchLabel(status))",
+    "test": "TestWordsThatOnlyAnAnswerSaysGetIntoNoError",
+    "go": "go1.26"
+  },
+  {
     "name": "gateway-pool-job-privacy-left-out",
     "file": "internal/sealedfmt/header.go",
     "before": "DefaultMinPrivacy = \"confidential\"",
@@ -1579,6 +1643,14 @@
     "go": "go1.26"
   },
   {
+    "name": "gateway-pool-job-error-contents",
+    "file": "batches_sealed.go",
+    "before": "\t\t\t*target = raw\n",
+    "after": "\t\t\tif *target = raw; name == \"error\" {\n\t\t\t\t*target = json.RawMessage(\"{}\")\n\t\t\t}\n",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
     "name": "pool-refusal-names-the-term",
     "file": "batches_sealed.go",
     "before": "outcome.detail += \", param \" + outcome.param",
@@ -1613,8 +1685,8 @@
   {
     "name": "pool-refused-term-is-final",
     "file": "batches_sealed.go",
-    "before": "if code == \"sealed_pool_unavailable\" && outcome.param == \"pool\" {",
-    "after": "if code == \"sealed_pool_unavailable\" && outcome.param != \"\" {",
+    "before": "case outcome.param != \"pool\":",
+    "after": "case outcome.param != \"pool\" && code != \"sealed_pool_unavailable\":",
     "test": "TestAPoolTermThatTheGatewayDoesNotTakeIsNamed",
     "go": "go1.26"
   },
@@ -1645,8 +1717,16 @@
   {
     "name": "pool-model-is-a-grade",
     "file": "batches_sealed.go",
-    "before": "A Pool order takes a grade as its Model: \"advanced\", \"professional\" or \"efficient\". ",
+    "before": "A Pool order takes a grade as its Model: \"advanced\", \"professional\" or \"efficient\", with or without \"trustedrouter/\" in front. ",
     "after": "A Pool order takes another Model. ",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-model-may-have-its-prefix",
+    "file": "batches_sealed.go",
+    "before": ", with or without \"trustedrouter/\" in front. ",
+    "after": ". ",
     "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
     "go": "go1.26"
   },
@@ -1669,24 +1749,32 @@
   {
     "name": "pool-rules-are-for-pool-orders",
     "file": "batches_sealed.go",
-    "before": "case outcome.param != \"\" && outcome.param != \"pool\" && sealedfmt.IsPoolBatch(batchID):",
-    "after": "case outcome.param != \"\" && outcome.param != \"pool\":",
+    "before": "if outcome.param != \"\" && sealedfmt.IsPoolBatch(view.batch.ID) {",
+    "after": "if outcome.param != \"\" {",
+    "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-switch-is-for-pool-orders",
+    "file": "batches_sealed.go",
+    "before": "if outcome.param != \"\" && sealedfmt.IsPoolBatch(view.batch.ID) {",
+    "after": "if outcome.param != \"\" && (outcome.param == \"pool\" || sealedfmt.IsPoolBatch(view.batch.ID)) {",
     "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
     "go": "go1.26"
   },
   {
     "name": "pool-form-has-no-rule",
     "file": "batches_sealed.go",
-    "before": "case outcome.param != \"\" && outcome.param != \"pool\" && sealedfmt.IsPoolBatch(batchID):",
-    "after": "case outcome.param != \"\" && sealedfmt.IsPoolBatch(batchID):",
+    "before": "case outcome.param != \"pool\":",
+    "after": "case outcome.param != \"pool\" || code == \"bad_request\":",
     "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
     "go": "go1.26"
   },
   {
     "name": "pool-form-is-not-the-switch",
     "file": "batches_sealed.go",
-    "before": "if code == \"sealed_pool_unavailable\" && outcome.param == \"pool\" {",
-    "after": "if outcome.param == \"pool\" {",
+    "before": "case code == \"sealed_pool_unavailable\":",
+    "after": "default:",
     "test": "TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone",
     "go": "go1.26"
   },
@@ -1768,6 +1856,22 @@
     "before": "fresh && attempt == 1 && current.State == SealedStateSealed",
     "after": "fresh && attempt == 1",
     "test": "TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-meanwhile-returns-the-accepted-job",
+    "file": "batches_sealed.go",
+    "before": "\t\t\tif err != nil || current.State == SealedStateAccepted {\n\t\t\t\treturn current, err\n\t\t\t}\n\t\t\tif outcome.kind == outcomePoolTermRefused {",
+    "after": "\t\t\tif err != nil || current.State == SealedStateAccepted {\n\t\t\t\treturn jobFile{}, err\n\t\t\t}\n\t\t\tif outcome.kind == outcomePoolTermRefused {",
+    "test": "TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied",
+    "go": "go1.26"
+  },
+  {
+    "name": "pool-refused-term-rereads-the-job-file",
+    "file": "batches_sealed.go",
+    "before": "\t\t\tif err != nil || current.State == SealedStateAccepted {\n\t\t\t\treturn current, err\n\t\t\t}\n\t\t\tif outcome.kind == outcomePoolTermRefused {",
+    "after": "\t\t\tif err != nil || current.State == SealedStateAccepted && outcome.kind == outcomePoolNotTaken {\n\t\t\t\treturn current, err\n\t\t\t}\n\t\t\tif outcome.kind == outcomePoolTermRefused {",
+    "test": "TestARefusedTermDoesNotHideAnAcceptanceRecordedMeanwhile",
     "go": "go1.26"
   },
   {

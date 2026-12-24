@@ -267,7 +267,9 @@ type SealedBatchSummary struct {
 type SealedBatchUsage struct {
 	// PromptTokens and CompletionTokens are the job's token totals.
 	PromptTokens, CompletionTokens int64
-	// CostMicrodollars is the job's cost.
+	// CostMicrodollars is the job's cost. For a Pool order it is what the job
+	// had recorded as settled: the charge is higher in the rare case that the
+	// confirmation of a settlement never reached the job.
 	CostMicrodollars int64
 	// IsBYOK reports that the job ran on the customer's own provider keys.
 	IsBYOK bool
@@ -401,7 +403,9 @@ type SealedBatchError struct {
 	// Outcome is, for a create or a read, one of the SealedOutcome
 	// constants.
 	Outcome string
-	// Reason is a short stable word for the rule or the answer.
+	// Reason is a short stable word for the rule or the answer. The code that
+	// the gateway gave is there only when the SDK knows it; any other is
+	// "unknown_code".
 	Reason string
 	// Param is, for a create that the gateway said no to, what the answer was
 	// about, when it named the "model", the "pool" or one of its terms
@@ -469,11 +473,11 @@ func (e *SealedBatchError) Unwrap() error {
 //
 // With req.Pool the batch is an order in the Pool. Create checks neither the
 // credit for it nor the key's spend limits. If the gateway records a refusal
-// for too little credit, or for the key's total limit, the job ends as failed.
-// If it first records that the time to place the order is over (one hour from
-// the create, or FinishWithin if that is shorter), the job ends as expired. A
-// daily, weekly or monthly limit usually ends it that way too, and then no
-// error names a limit. None of this costs anything.
+// (for too little credit, say, or for the key's total limit), the job ends as
+// failed. If it first records that the time to place the order is over (one
+// hour from the create, or FinishWithin if that is shorter), the job ends as
+// expired. A daily, weekly or monthly limit usually ends it that way too, and
+// then no error names a limit. None of this costs anything.
 func (b *Batches) Create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
 	return sealedCreate(ctx, b, req)
 }

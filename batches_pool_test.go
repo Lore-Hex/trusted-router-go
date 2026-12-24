@@ -188,12 +188,16 @@ func TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone(t *testing.T) {
 		}
 		w.s.queue(&w.s.creates, answerWith(http.StatusBadRequest, body))
 		_, err = w.batches().Create(context.Background(), req)
-		e := asSealedError(t, err)
-		if e.Outcome != SealedOutcomeStopped || e.Reason != code || strings.Contains(stdfmt.Sprintf("%+v", *e), unnamed) {
+		e, reason := asSealedError(t, err), code
+		if code == unnamed {
+			reason = "unknown_code"
+		}
+		if e.Outcome != SealedOutcomeStopped || e.Reason != reason || strings.Contains(stdfmt.Sprintf("%+v", *e), unnamed) {
 			t.Errorf("%s about %v: %+v", code, param, e)
 		}
 		return e
 	}
+	managed := func(r *SealedBatchRequest) { r.Pool = nil }
 	says := func(e *SealedBatchError, param, detail string, without ...string) {
 		t.Helper()
 		if e.Param != param || !strings.Contains(e.Error(), "the gateway said no ("+detail+"); ") {
@@ -209,17 +213,23 @@ func TestAnAnswerIsSaidToBeAboutWhatTheCallerGaveAlone(t *testing.T) {
 	// Pool order takes.
 	model := refused("bad_request", "model", func(r *SealedBatchRequest) { r.Model = "vendor/model-1" })
 	says(model, "model", "400 bad_request, param model")
-	if !strings.Contains(model.Error(), `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient". `+orderIsSealed) {
+	if !strings.Contains(model.Error(), `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient", with or without "trustedrouter/" in front. `+orderIsSealed) {
 		t.Errorf("the message says %q", model.Error())
 	}
-	// The same answer about a managed batch says nothing of grades or terms.
-	says(refused("bad_request", "model", func(r *SealedBatchRequest) { r.Pool = nil }), "model", "400 bad_request, param model", "grade", "terms")
+	// The same answer about a managed batch says nothing of grades or terms, and
+	// the switch for Pool orders nothing of when they are taken.
+	says(refused("bad_request", "model", managed), "model", "400 bad_request, param model", "grade", "terms")
+	says(refused("sealed_pool_unavailable", "pool.on_deadline", managed), "pool.on_deadline", "400 sealed_pool_unavailable, param pool.on_deadline", "OnDeadline", "terms")
+	says(refused("sealed_pool_unavailable", "pool", managed), "pool", "400 sealed_pool_unavailable, param pool", "Pool orders", "terms")
 	// The form of the pool: whether such orders are taken is another matter.
 	says(refused("bad_request", "pool", nil), "pool", "400 bad_request, param pool", "Pool orders", "terms")
 	// Nothing else that an answer names is repeated.
 	for _, param := range []any{unnamed, "pool." + unnamed, "pool.", "seal.suite", "", nil, 7, []string{"pool"}, map[string]string{"pool": "pool"}} {
 		says(refused("sealed_pool_unavailable", param, nil), "", "400 sealed_pool_unavailable", "param", "terms")
 	}
+	// Nor is a code that the SDK does not know. What the answer is about is said
+	// all the same.
+	says(refused(unnamed, "pool.max_price", nil), "pool.max_price", "400 with a code that this SDK does not name, param pool.max_price")
 }
 
 func TestAPoolWithoutItsFormIsRefusedBeforeAnythingIsSealedOrSent(t *testing.T) {
@@ -377,7 +387,7 @@ func TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied(t *testing.T) 
 				another <- err
 				refusesPool("pool")(rw, r, body)
 			})
-			_, err := w.batches().Create(ctx, w.poolOrder(path))
+			job, err := w.batches().Create(ctx, w.poolOrder(path))
 			select {
 			case sent := <-another:
 				if c.another == "" && sent != nil || c.another != "" && asSealedError(t, sent).Outcome != c.another {
@@ -386,12 +396,16 @@ func TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied(t *testing.T) 
 			default:
 				t.Fatalf("the create was not sent: %v", err)
 			}
-			if saved := readJob(t, path); saved.State != c.state {
+			saved := readJob(t, path)
+			if saved.State != c.state {
 				t.Errorf("the job file says %s", saved.State)
 			}
 			if c.outcome == "" {
-				if err != nil || readJob(t, path).Receipt == nil || fileExists(bodyPathOf(path)) || len(w.s.posts()) != 2 {
+				if err != nil || saved.Receipt == nil || fileExists(bodyPathOf(path)) || len(w.s.posts()) != 2 {
 					t.Fatalf("%d creates were sent: %v", len(w.s.posts()), err)
+				}
+				if state, err := job.State(); err != nil || state != SealedStateAccepted || job.ID != saved.BatchID {
+					t.Errorf("the job that came back is %q, %s: %v", job.ID, state, err)
 				}
 			} else {
 				e := asSealedError(t, err)
@@ -407,6 +421,41 @@ func TestAPoolOrderThatAnotherCallMayHaveMadeMeanwhileIsNotDenied(t *testing.T) 
 			status, err := w.refreshed(path)
 			if err != nil || status.Status != "in_progress" || status.State != SealedStateAccepted || !status.ReceiptVerified {
 				t.Errorf("%+v %v", status, err)
+			}
+		})
+	}
+}
+
+func TestARefusedTermDoesNotHideAnAcceptanceRecordedMeanwhile(t *testing.T) {
+	// The answer to the first sending is lost, and the order is taken. While the
+	// stored body is sent again, another process reads the order and records its
+	// acceptance, and then this sending is refused for the model or a term. A new
+	// batch, which the error would ask for, could be a second one.
+	for param, refuses := range map[string]standInAnswer{
+		"model":            answerWith(http.StatusBadRequest, errorBody("bad_request", "model")),
+		"pool.on_deadline": refusesPool("pool.on_deadline"),
+	} {
+		t.Run(param, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.path("a.sealed.json")
+			w.lost(t, w.poolOrder(path))
+			sent := len(w.s.posts())
+			w.s.queue(&w.s.creates, func(rw http.ResponseWriter, r *http.Request, body []byte) {
+				if status, err := w.refreshed(path); err != nil || !status.ReceiptVerified {
+					t.Errorf("the other process: %+v %v", status, err)
+				}
+				refuses(rw, r, body)
+			})
+			job, err := w.batches().Resend(context.Background(), path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := job.State()
+			if saved := readJob(t, path); err != nil || state != SealedStateAccepted || job.ID != saved.BatchID || saved.Receipt == nil {
+				t.Errorf("the job that came back is %q, %s: %v", job.ID, state, err)
+			}
+			if len(w.s.posts()) != sent+1 {
+				t.Errorf("%d creates were sent", len(w.s.posts())-sent)
 			}
 		})
 	}

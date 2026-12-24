@@ -569,9 +569,21 @@ func (c gatewayPoolJob) sealed(t *testing.T, w *world) (string, *Batches) {
 }
 
 func TestAClientReadsThePoolJobsThatTheGatewayMade(t *testing.T) {
+	// The code of each request's error, if it has one.
+	errorCodes := map[string][]string{
+		"pool-x25519-expired": {"", "", "batch_item_not_run"},
+		"pool-xwing-refused":  {"pool_insufficient_balance", "pool_insufficient_balance"},
+	}
+	// A result leaves a member that is null out.
+	asJSON := func(member json.RawMessage) string {
+		if member == nil {
+			return "null"
+		}
+		return string(member)
+	}
 	for _, c := range gatewayPoolJobs(t) {
 		t.Run(c.Name, func(t *testing.T) {
-			w, ctx, expect := newWorld(t), context.Background(), c.Expect
+			w, ctx, expect, codes := newWorld(t), context.Background(), c.Expect, errorCodes[c.Name]
 			path, batches := c.sealed(t, w)
 			says := func(read string) standInAnswer { return answerWith(200, []byte(read)) }
 
@@ -637,6 +649,19 @@ func TestAClientReadsThePoolJobsThatTheGatewayMade(t *testing.T) {
 				var failed int64
 				for i, r := range results {
 					want := expect.Answers[i]
+					var fields struct {
+						Response, Error json.RawMessage
+					}
+					if err := json.Unmarshal([]byte(want.Plaintext), &fields); err != nil {
+						t.Fatal(err)
+					}
+					if asJSON(r.Response) != string(fields.Response) || asJSON(r.Error) != string(fields.Error) {
+						t.Errorf("result %d: the response %s and the error %s", i, r.Response, r.Error)
+					}
+					var failure struct{ Code string }
+					if r.Error != nil && json.Unmarshal(r.Error, &failure) != nil || failure.Code != codes[i] {
+						t.Errorf("result %d has the error %q, not %q", i, failure.Code, codes[i])
+					}
 					if r.Index != int64(i) || r.Index != want.Index || r.CustomID != want.CustomID || r.CustomID != c.CustomIDs[i] ||
 						r.Run != want.Run || !slices.Contains(c.RunsInStore[i], r.Run) || string(r.Plaintext) != want.Plaintext || (r.Response == nil) == (r.Error == nil) {
 						t.Errorf("result %d: %+v", i, r)

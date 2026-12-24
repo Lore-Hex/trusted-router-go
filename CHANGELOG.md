@@ -11,12 +11,13 @@
   that the set of answers is whole, and every answer's signature before it
   yields one, and opens each in its turn; a summary or an answer that verified
   counts as acceptance also where it refuses the set. The status and the counts
-  of a job that is running are not signed. `Resend`, `Open`, `Refresh` and
-  `Wait` carry a job on from its file; a refusal, a validation error and an
-  unknown-field answer are each reported plainly. Sealed batches need Go 1.26
-  or later (`crypto/hpke`); with an older Go every sealed call returns
-  `ErrSealedBatchesUnavailable`. `CreateUnsealed` and `RetrieveUnsealed` are
-  today's unsealed batches, with every Go. `PartialResults`, `Delete` and
+  of a job that is running are not signed, nor is the code of an answer: an error
+  names only the codes and the statuses that the SDK knows. `Resend`, `Open`,
+  `Refresh` and `Wait` carry a job on from its file; a refusal, a validation
+  error and an unknown-field answer are each reported plainly. Sealed batches
+  need Go 1.26 or later (`crypto/hpke`); with an older Go every sealed call
+  returns `ErrSealedBatchesUnavailable`. `CreateUnsealed` and `RetrieveUnsealed`
+  are today's unsealed batches, with every Go. `PartialResults`, `Delete` and
   `DeleteUnsealed` are kept for compatibility only: the preview serves complete
   results only, and the gateway has no route that deletes a batch.
 - Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on

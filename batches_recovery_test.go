@@ -372,8 +372,8 @@ func TestReceiptFailureAndConflictingStatus(t *testing.T) {
 		t.Fatalf("conflicting 404: %+v", e)
 	}
 	for _, code := range []string{"new\nline", strings.Repeat("a", 129)} {
-		if got := describe(&sealedReply{status: 400, body: errorBody(code, nil)}); got != "400" {
-			t.Errorf("unchecked code in message")
+		if got := describe(&sealedReply{status: 400, body: errorBody(code, nil)}); got != "400 with a code that this SDK does not name" {
+			t.Errorf("unchecked code in message: %q", got)
 		}
 	}
 }

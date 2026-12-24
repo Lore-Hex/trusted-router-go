@@ -286,7 +286,7 @@ func TestAnUncertainCreateIsSentAgainByteForByte(t *testing.T) {
 		answerWith(http.StatusConflict, errorBody("sealing_key_unknown", nil)),
 		answerWith(http.StatusAccepted, []byte(`{"id":"x","status":"validating"}`)),
 		wrongReceipt,
-		answerWith(http.StatusTooManyRequests, errorBody("rate_limited", nil)),
+		answerWith(http.StatusTooManyRequests, errorBody("rate_limit_exceeded", nil)),
 	)
 	job := mustCreate(t, w, path)
 	posts := w.s.posts()
@@ -807,7 +807,8 @@ func TestAnswersAfterWhichSendingAgainWouldNotHelp(t *testing.T) {
 		{401, "unauthorized", SealedOutcomeStopped, "Resend sends the same bytes again"},
 		{403, "forbidden", SealedOutcomeStopped, "Resend sends the same bytes again"},
 		{404, "not_found", SealedOutcomeStopped, "Resend sends the same bytes again"},
-		{413, "too_large", SealedOutcomeStopped, "Resend sends the same bytes again"},
+		{413, "batch_too_large", SealedOutcomeStopped, "Resend sends the same bytes again"},
+		{413, "request_body_too_large", SealedOutcomeStopped, "Resend sends the same bytes again"},
 	} {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			w := newWorld(t)
@@ -1205,6 +1206,151 @@ func TestReadsThatTheGatewayAnswersNo(t *testing.T) {
 	}
 }
 
+func TestTheCodesAndStatusesThatAnErrorCanName(t *testing.T) {
+	// The batch routes' own codes, and the gateway's general ones.
+	codes := strings.Fields(`
+		bad_request batch_creates_closed batch_deleted batch_expired batch_format_newer batch_format_old
+		batch_id_conflict batch_not_finished batch_state_invalid batch_too_large invalid_api_key not_found
+		pool_rule_refused pool_unavailable result_key_unusable sealed_header_required sealed_model_unavailable
+		sealed_pool_unavailable sealed_request_invalid sealed_request_rejected sealing_key_expired
+		sealing_key_lost sealing_key_unavailable sealing_key_unknown unsupported_endpoint
+
+		batch_unavailable control_plane_unavailable forbidden internal_error invalid_json invalid_request
+		rate_limit_exceeded request_body_too_large request_failed request_headers_too_large request_read_failed
+		service_unavailable unauthorized upstream_error upstream_timeout`)
+	for _, code := range codes {
+		reply := &sealedReply{status: 418, body: errorBody(code, nil)}
+		if got := reply.code(maxSealedAnswerBytes); got != code || describe(reply) != "418 "+code {
+			t.Errorf("%s is told as %q: %s", code, got, describe(reply))
+		}
+	}
+	statuses := strings.Fields("validating in_progress finalizing completed failed expired cancelling cancelled")
+	for _, status := range statuses {
+		if got := namedStatus(status); got != status {
+			t.Errorf("%s is told as %q", status, got)
+		}
+	}
+	if len(sealedCodes) != len(codes) || len(sealedStatuses) != len(statuses) {
+		t.Errorf("%d codes and %d statuses can be named", len(sealedCodes), len(sealedStatuses))
+	}
+
+	// Any other code is one fixed word. An answer without a code has none.
+	const other = "418 with a code that this SDK does not name"
+	for _, c := range []struct{ body, code, says string }{
+		{`{"error":{"code":"words-of-the-answer"}}`, "unknown_code", other},
+		{`{"error":{"code":"Bad_request"}}`, "unknown_code", other},
+		{`{"error":{"code":"unknown_code"}}`, "unknown_code", other},
+		{`{"error":{"code":""}}`, "unknown_code", other},
+		{`{"error":{"code":null}}`, "", "418"},
+		{`{"error":{"code":7}}`, "", "418"},
+		{`{"error":"bad_request"}`, "", "418"},
+		{`bad_request`, "", "418"},
+	} {
+		reply := &sealedReply{status: 418, body: []byte(c.body)}
+		if got := reply.code(maxSealedAnswerBytes); got != c.code || describe(reply) != c.says {
+			t.Errorf("%s is told as %q: %s", c.body, got, describe(reply))
+		}
+	}
+	for _, status := range []string{"words-of-the-answer", "In_progress", ""} {
+		if got := namedStatus(status); got != "unknown" {
+			t.Errorf("the status %q is told as %q", status, got)
+		}
+	}
+}
+
+func TestWordsThatOnlyAnAnswerSaysGetIntoNoError(t *testing.T) {
+	// Nobody signs the code of an answer or the status of a batch that has not
+	// ended. These words have the form of both, and the SDK knows neither.
+	const words = "words-of-the-answer"
+	check := func(t *testing.T, err error, outcome, reason, says string) {
+		t.Helper()
+		e := asSealedError(t, err)
+		if e.Outcome != outcome || e.Reason != reason || !strings.Contains(e.Error(), says) {
+			t.Errorf("not %s, %s, %q: %+v", outcome, reason, says, e)
+		}
+		for _, text := range []string{e.Reason, e.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%+v", *e)} {
+			if strings.Contains(text, words) {
+				t.Errorf("the error says %q", text)
+			}
+		}
+	}
+	told := func(status int) string { return fmt.Sprintf("%d with a code that this SDK does not name", status) }
+	ctx := context.Background()
+
+	// Where the outcome is not known, the same body goes again until the time is
+	// over.
+	for _, c := range []struct {
+		status          int
+		body            []byte
+		outcome, reason string
+		says            string
+		sent            int
+	}{
+		{400, errorBody(words, nil), SealedOutcomeStopped, "unknown_code", told(400), 1},
+		{403, errorBody(words, nil), SealedOutcomeStopped, "unknown_code", told(403), 1},
+		{410, errorBody(words, nil), SealedOutcomeGone, "unknown_code", told(410), 1},
+		{429, errorBody(words, nil), SealedOutcomeUncertain, "unknown_code", told(429), 3},
+		{503, errorBody(words, nil), SealedOutcomeUncertain, "unknown_code", told(503), 3},
+		// A conflict with a code that the SDK does not know stops the create, also
+		// with one that does not have the form of a code. One without any does not.
+		{409, errorBody(words, nil), SealedOutcomeStopped, "unknown_code", told(409), 1},
+		{409, errorBody("words of the answer", nil), SealedOutcomeStopped, "unknown_code", told(409), 1},
+		{409, []byte(`{"error":{"message":"` + words + `"}}`), SealedOutcomeUncertain, "conflict", "the last answer was 409, ", 3},
+	} {
+		t.Run(fmt.Sprintf("a create, %d, %s", c.status, c.outcome), func(t *testing.T) {
+			w := newWorld(t)
+			answer := answerWith(c.status, c.body)
+			w.s.queue(&w.s.creates, answer, answer, answer)
+			req := w.request(w.path("a.sealed.json"))
+			req.Timeout = 5 * time.Second
+			_, err := w.batches().Create(ctx, req)
+			check(t, err, c.outcome, c.reason, c.says)
+			if sent := len(w.s.posts()); sent != c.sent {
+				t.Errorf("the body was sent %d times", sent)
+			}
+		})
+	}
+
+	w := newWorld(t)
+	job := mustCreate(t, w, w.path("b.sealed.json"))
+	soon := &SealedReadOptions{Timeout: 5 * time.Second}
+	for _, c := range []struct {
+		name    string
+		answers *[]standInAnswer
+		call    func() error
+	}{
+		{"Refresh", &w.s.reads, func() error { _, err := job.Refresh(ctx, soon); return err }},
+		{"Wait", &w.s.reads, func() error { _, err := job.Wait(ctx, soon.Timeout); return err }},
+		{"Results", &w.s.reads, func() error { _, err := collect(job.Results(ctx, soon)); return err }},
+		{"Delete", &w.s.deletes, func() error { return job.Delete(ctx, soon) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			final, busy := answerWith(500, errorBody(words, nil)), answerWith(503, errorBody(words, nil))
+			w.s.queue(c.answers, final)
+			check(t, c.call(), SealedOutcomeStopped, "unknown_code", told(500))
+			w.s.queue(c.answers, busy, busy, busy)
+			check(t, c.call(), SealedOutcomeUnavailable, "unavailable", told(503))
+		})
+	}
+
+	t.Run("a status", func(t *testing.T) {
+		// One that the SDK knows is told.
+		_, err := job.Wait(ctx, time.Second)
+		check(t, err, SealedOutcomeTimeout, "timeout", "(its status was in_progress)")
+
+		read := bytes.Replace(w.s.runningRead(w.s.job(job.ID), nil), []byte(`"in_progress"`), []byte(`"`+words+`"`), 1)
+		w.s.queue(&w.s.reads, answerWith(200, read), answerWith(200, read), answerWith(200, read))
+		_, err = job.Wait(ctx, time.Second)
+		check(t, err, SealedOutcomeTimeout, "timeout", "(its status was unknown)")
+		_, err = collect(job.Results(ctx, nil))
+		check(t, err, SealedOutcomeNotFinished, "not_finished", `(its status is "unknown")`)
+		// The field that says that it is not signed shows it.
+		if status, err := job.Refresh(ctx, nil); err != nil || status.Status != words {
+			t.Errorf("%+v %v", status, err)
+		}
+	})
+}
+
 func TestAReadOfARunningJobAcceptsAnUncertainCreate(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("run.sealed.json")
@@ -1512,7 +1658,7 @@ func TestSealedDelete(t *testing.T) {
 			t.Errorf("%s: %+v", c.code, e)
 		}
 	}
-	w.s.queue(&w.s.deletes, answerWith(503, errorBody("unavailable", nil)), answerWith(200, []byte(`{"deleted":true}`)))
+	w.s.queue(&w.s.deletes, answerWith(503, errorBody("batch_unavailable", nil)), answerWith(200, []byte(`{"deleted":true}`)))
 	if err := job.Delete(context.Background(), nil); err != nil {
 		t.Errorf("a delete after a 503: %v", err)
 	}
@@ -1705,7 +1851,7 @@ func TestASealingKeyThatCannotBeFetched(t *testing.T) {
 func TestThePrivateHalfIsInTheJobFileAndNowhereElse(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("secret-free.sealed.json")
-	w.s.queue(&w.s.creates, answerWith(503, errorBody("x", nil)))
+	w.s.queue(&w.s.creates, answerWith(503, errorBody("service_unavailable", nil)))
 	job := mustCreate(t, w, path)
 	w.s.end(w.s.job(job.ID))
 	if _, err := collect(job.Results(context.Background(), nil)); err != nil {
