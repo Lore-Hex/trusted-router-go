@@ -944,8 +944,8 @@
   {
     "name": "refresh-ended-by-its-caller",
     "file": "internal/sealedtrust/checker.go",
-    "before": "\tif ctx.Err() != nil {\n\t\t// The caller left. Nothing failed, and what came of it is not used:\n\t\t// the refresh stays due.\n\t\treturn stopped(ctx, 4)\n\t}\n",
-    "after": "",
+    "before": "\tif left {\n",
+    "after": "\tif left && false {\n",
     "test": "TestARefreshThatItsCallerEndedStaysDue",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
@@ -953,8 +953,8 @@
   {
     "name": "refresh-ended-after-its-success",
     "file": "internal/sealedtrust/checker.go",
-    "before": "\tif ctx.Err() != nil {\n\t\t// The caller left.",
-    "after": "\tif err != nil && ctx.Err() != nil {\n\t\t// The caller left.",
+    "before": "\tif left {\n",
+    "after": "\tif left && err != nil {\n",
     "test": "TestARefreshThatItsCallerEndedStaysDue",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
@@ -962,9 +962,36 @@
   {
     "name": "refresh-own-time",
     "file": "internal/sealedtrust/checker.go",
-    "before": " || refreshCtx.Err() != nil",
-    "after": "",
+    "before": "failed := late || err != nil",
+    "after": "failed := late && false || err != nil",
     "test": "TestARefreshThatRunsOutOfItsOwnTimeHasFailed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-caller-judged-before-the-hold",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tended := c.config.Clock().Round(0) // By the wall clock, which goes on while the machine sleeps.\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\t// Whether it came in time is judged by one look, in the hold that writes\n\t// what came of it, because the wait for the history can outlast either\n\t// context. The refresh's own is read first: it ends with the caller's, and\n\t// that is no failure.\n\tlate, left := refreshCtx.Err() != nil, ctx.Err() != nil\n",
+    "after": "\tleft := ctx.Err() != nil\n\tended := c.config.Clock().Round(0)\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\tlate := refreshCtx.Err() != nil\n",
+    "test": "TestARefreshIsJudgedInTheHoldThatWritesIt",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-time-judged-before-the-hold",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tended := c.config.Clock().Round(0) // By the wall clock, which goes on while the machine sleeps.\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\t// Whether it came in time is judged by one look, in the hold that writes\n\t// what came of it, because the wait for the history can outlast either\n\t// context. The refresh's own is read first: it ends with the caller's, and\n\t// that is no failure.\n\tlate, left := refreshCtx.Err() != nil, ctx.Err() != nil\n",
+    "after": "\tlate := refreshCtx.Err() != nil\n\tended := c.config.Clock().Round(0)\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\tleft := ctx.Err() != nil\n",
+    "test": "TestARefreshIsJudgedInTheHoldThatWritesIt",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-own-context-read-first",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "late, left := refreshCtx.Err() != nil, ctx.Err() != nil",
+    "after": "left, late := ctx.Err() != nil, refreshCtx.Err() != nil",
+    "test": "TestACallerThatLeavesIsNoFailedRefresh",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
   },
@@ -1248,10 +1275,37 @@
     "go": "go1.26"
   },
   {
+    "name": "refresh-older-targets-that-a-snapshot-named",
+    "file": "sealed/refresh.go",
+    "before": " || targets.Version < s.named {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-that-is-not-the-named-one",
+    "file": "sealed/refresh.go",
+    "before": "snapshot != nil && snapshot.Signed.Version == s.snapshot",
+    "after": "snapshot != nil",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-refused-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {\n",
+    "after": "func (s *seen) keep(verified trustedmetadata.TrustedMetadata) (err error) {\n\tdefer func(before seen) {\n\t\tif err != nil {\n\t\t\t*s = before\n\t\t}\n\t}(*s)\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
     "name": "refresh-new-timestamp-keys",
     "file": "sealed/refresh.go",
-    "before": "s.timestamp, s.snapshot = 0, 0",
-    "after": "s.snapshot = 0",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.snapshot, s.named = 0, 0",
     "test": "TestARefreshNeverGoesBack",
     "dir": "sealed",
     "go": "go1.26"
@@ -1259,8 +1313,17 @@
   {
     "name": "refresh-new-timestamp-keys-snapshot",
     "file": "sealed/refresh.go",
-    "before": "s.timestamp, s.snapshot = 0, 0",
-    "after": "s.timestamp = 0",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.timestamp, s.named = 0, 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.timestamp, s.snapshot = 0, 0",
     "test": "TestARefreshNeverGoesBack",
     "dir": "sealed",
     "go": "go1.26"
@@ -1268,8 +1331,17 @@
   {
     "name": "refresh-new-snapshot-keys",
     "file": "sealed/refresh.go",
-    "before": "\t\tif !sameKeys(s.root, root, metadata.SNAPSHOT) {\n\t\t\ts.snapshot = 0\n\t\t}\n",
-    "after": "",
+    "before": "\t\t\ts.snapshot, s.named = 0, 0\n",
+    "after": "\t\t\ts.named = 0\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-snapshot-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "\t\t\ts.snapshot, s.named = 0, 0\n",
+    "after": "\t\t\ts.snapshot = 0\n",
     "test": "TestARefreshNeverGoesBack",
     "dir": "sealed",
     "go": "go1.26"
@@ -1277,9 +1349,45 @@
   {
     "name": "refresh-new-targets-keys",
     "file": "sealed/refresh.go",
-    "before": "\t\tif !sameKeys(s.root, root, metadata.TARGETS) {\n\t\t\ts.targets = 0\n\t\t}\n",
-    "after": "",
+    "before": "s.named, s.targets = 0, 0",
+    "after": "s.named = 0",
     "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-targets-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "s.named, s.targets = 0, 0",
+    "after": "s.targets = 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-timestamp-names-no-snapshot",
+    "file": "sealed/refresh.go",
+    "before": "snapshot == nil || ",
+    "after": "",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-names-no-targets",
+    "file": "sealed/refresh.go",
+    "before": "targets == nil || ",
+    "after": "",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-panic-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\tdefer func() {\n\t\tif recover() != nil {\n\t\t\terr = errGaveUp\n\t\t}\n\t}()\n\treturn update.Refresh()\n",
+    "after": "\treturn update.Refresh()\n",
+    "test": "TestARefreshThatDoesNotHoldFails",
     "dir": "sealed",
     "go": "go1.26"
   },
@@ -1302,18 +1410,18 @@
     "go": "go1.26"
   },
   {
-    "name": "refresh-ended-keeps-nothing",
+    "name": "refresh-ended-is-seen",
     "file": "sealed/refresh.go",
-    "before": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err\n\t}\n\t// What was verified",
-    "after": "\t// What was verified",
-    "test": "TestARefreshThatItsCallerEnded",
+    "before": "\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "after": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "test": "TestWhatVerifiedCountsHoweverTheRefreshEnded",
     "dir": "sealed",
     "go": "go1.26"
   },
   {
     "name": "refresh-ended-late",
     "file": "sealed/refresh.go",
-    "before": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err // It came too late to be used.\n\t}\n",
+    "before": "\t\tif ended := ctx.Err(); ended != nil {\n\t\t\tnext, err = nil, ended\n\t\t}\n",
     "after": "",
     "test": "TestARefreshThatItsCallerEnded",
     "dir": "sealed",

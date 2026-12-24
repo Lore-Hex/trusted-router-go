@@ -15,8 +15,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/Lore-Hex/trusted-router-go/internal/sealedfmt"
+	"github.com/Lore-Hex/trusted-router-go/internal/sealedtrust"
+	"github.com/Lore-Hex/trusted-router-go/internal/sigstorelink"
 	"github.com/sigstore/sigstore/pkg/signature"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
@@ -251,6 +255,22 @@ func TestARefreshThatDoesNotHoldFails(t *testing.T) {
 	republished := func(change func(*repository)) func(*repository) {
 		return func(r *repository) { change(r); r.publish() }
 	}
+	// timestamp and snapshot put another one in the place of the one that was
+	// published. It is signed too, and holds but for what change does.
+	timestamp := func(change func(*metadata.TimestampType)) func(*repository) {
+		return func(r *repository) {
+			other := metadata.Timestamp(r.expires)
+			change(&other.Signed)
+			r.files["/timestamp.json"] = signed(r.t, other, r.signer)
+		}
+	}
+	snapshot := func(change func(*metadata.SnapshotType)) func(*repository) {
+		return func(r *repository) {
+			other := metadata.Snapshot(r.expires)
+			change(&other.Signed)
+			r.files["/1.snapshot.json"] = signed(r.t, other, r.signer)
+		}
+	}
 	targetOf := func(r *repository) string {
 		for path := range maps.Keys(r.files) {
 			if strings.HasPrefix(path, "/targets/") {
@@ -265,21 +285,26 @@ func TestARefreshThatDoesNotHoldFails(t *testing.T) {
 		// What was verified until then stays seen.
 		seen versions
 	}{
-		{"no timestamp", only("/timestamp.json"), versions{1, 0, 0, 0}},
-		{"no snapshot", only("/1.snapshot.json"), versions{1, 1, 1, 0}},
-		{"no targets", only("/1.targets.json"), versions{1, 1, 1, 0}},
-		{"no trusted root", func(r *repository) { delete(r.files, targetOf(r)) }, versions{1, 1, 1, 1}},
+		{"no timestamp", only("/timestamp.json"), versions{1, 0, 0, 0, 0}},
+		{"a timestamp that names no snapshot", timestamp(func(stamp *metadata.TimestampType) { clear(stamp.Meta) }), versions{1, 0, 0, 0, 0}},
+		{"no snapshot", only("/1.snapshot.json"), versions{1, 1, 1, 0, 0}},
+		{"a snapshot of another version than the timestamp names", snapshot(func(other *metadata.SnapshotType) {
+			other.Version, other.Meta["targets.json"] = 2, metadata.MetaFile(2)
+		}), versions{1, 1, 1, 0, 0}},
+		{"a snapshot that does not name the targets", snapshot(func(other *metadata.SnapshotType) { clear(other.Meta) }), versions{1, 1, 1, 0, 0}},
+		{"no metadata of the targets", only("/1.targets.json"), versions{1, 1, 1, 1, 0}},
+		{"no trusted root, the final target", func(r *repository) { delete(r.files, targetOf(r)) }, versions{1, 1, 1, 1, 1}},
 		{"another trusted root than was signed", func(r *repository) {
 			r.files[targetOf(r)] = bytes.Replace(r.target, []byte("{"), []byte(" "), 1)
-		}, versions{1, 1, 1, 1}},
-		{"a trusted root that is none", republished(func(r *repository) { r.target = []byte("{}") }), versions{1, 1, 1, 1}},
-		{"expired metadata", republished(func(r *repository) { r.expires = time.Now().Add(-time.Hour).UTC().Truncate(time.Second) }), versions{1, 1, 1, 0}},
-		{"metadata of other keys", republished(func(r *repository) { r.signer = newSigner(r.t) }), versions{1, 0, 0, 0}},
+		}, versions{1, 1, 1, 1, 1}},
+		{"a trusted root that is none", republished(func(r *repository) { r.target = []byte("{}") }), versions{1, 1, 1, 1, 1}},
+		{"expired metadata", republished(func(r *repository) { r.expires = time.Now().Add(-time.Hour).UTC().Truncate(time.Second) }), versions{1, 1, 1, 0, 0}},
+		{"metadata of other keys", republished(func(r *repository) { r.signer = newSigner(r.t) }), versions{1, 0, 0, 0, 0}},
 		{"a next root that the last one's keys did not sign", republished(func(r *repository) {
 			other := newSigner(r.t)
 			r.addRoot(other, other)
-		}), versions{1, 0, 0, 0}},
-		{"a next root that is not JSON", func(r *repository) { r.files["/2.root.json"] = []byte("root") }, versions{1, 0, 0, 0}},
+		}), versions{1, 0, 0, 0, 0}},
+		{"a next root that is not JSON", func(r *repository) { r.files["/2.root.json"] = []byte("root") }, versions{1, 0, 0, 0, 0}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, s := newRepository(t, vectors.TrustedRootJSON), new(source)
@@ -325,11 +350,12 @@ func TestARefreshThatDoesNotHoldFails(t *testing.T) {
 	})
 }
 
-// versions are those of the root, the timestamp, the snapshot and the targets.
-type versions [4]int64
+// versions are those of the root, the timestamp, the snapshot, the targets as
+// the snapshot names them, and the targets themselves.
+type versions [5]int64
 
 func versionsSeen(s *source) versions {
-	return versions{s.seen.root.Version, s.seen.timestamp, s.seen.snapshot, s.seen.targets}
+	return versions{s.seen.root.Version, s.seen.timestamp, s.seen.snapshot, s.seen.named, s.seen.targets}
 }
 
 // at publishes the repository with these versions of the timestamp, the
@@ -367,7 +393,13 @@ func TestARefreshNeverGoesBack(t *testing.T) {
 		if _, err := r.refresh(s); err != nil {
 			t.Errorf("metadata that is not older was refused: %v", err)
 		}
-		if got, want := versionsSeen(s), (versions{int64(len(r.roots)), timestamp, snapshot, targets}); got != want {
+		if got, want := versionsSeen(s), (versions{int64(len(r.roots)), timestamp, snapshot, targets, targets}); got != want {
+			t.Errorf("the versions %v were seen, want %v", got, want)
+		}
+	}
+	saw := func(t *testing.T, s *source, want versions) {
+		t.Helper()
+		if got := versionsSeen(s); got != want {
 			t.Errorf("the versions %v were seen, want %v", got, want)
 		}
 	}
@@ -402,21 +434,73 @@ func TestARefreshNeverGoesBack(t *testing.T) {
 			t.Errorf("the refresh went back to the first root: %v", err)
 		}
 	})
-	t.Run("after a file that could not be fetched", func(t *testing.T) {
-		for _, missing := range []string{"/targets/", "/6.targets.json", "/6.snapshot.json"} {
+	// without publishes versions of which the last file cannot be had: the
+	// snapshot, the targets' metadata, or the final target.
+	without := func(t *testing.T, r *repository, s *source, missing string, timestamp, snapshot, targets int64) {
+		t.Helper()
+		r.at(timestamp, snapshot, targets)
+		maps.DeleteFunc(r.files, func(path string, _ []byte) bool { return strings.HasPrefix(path, missing) })
+		if _, err := r.refresh(s); err == nil || errors.Is(err, errOlder) || !strings.HasPrefix(r.seen[len(r.seen)-1], missing) {
+			t.Fatalf("the refresh ended at %v: %v", r.seen, err)
+		}
+	}
+	t.Run("after a refresh without the final target", func(t *testing.T) {
+		r, s := setUp(t)
+		without(t, r, s, "/targets/", 6, 6, 6)
+		saw(t, s, versions{1, 6, 6, 6, 6})
+		refused(t, r, s, 5, 6, 6)
+		refused(t, r, s, 6, 5, 6)
+		refused(t, r, s, 6, 6, 5)
+		taken(t, r, s, 6, 6, 6)
+	})
+	// The snapshot verified, and says which targets there are.
+	t.Run("after a refresh without the metadata of the targets", func(t *testing.T) {
+		for _, renewed := range []bool{false, true} {
 			r, s := setUp(t)
-			r.at(6, 6, 6)
-			maps.DeleteFunc(r.files, func(path string, _ []byte) bool { return strings.HasPrefix(path, missing) })
-			if _, err := r.refresh(s); err == nil || !strings.HasPrefix(r.seen[len(r.seen)-1], missing) {
-				t.Fatalf("the refresh ended at %v: %v", r.seen, err)
+			without(t, r, s, "/6.targets.json", 6, 6, 6)
+			saw(t, s, versions{1, 6, 6, 6, 5})
+			if renewed { // With the same keys.
+				r.addRoot(r.signer, r.signer)
 			}
+			root := int64(len(r.roots))
 			refused(t, r, s, 5, 6, 6)
 			refused(t, r, s, 6, 5, 6)
-			if missing == "/targets/" {
-				refused(t, r, s, 6, 6, 5)
-			}
-			taken(t, r, s, 6, 6, 6)
+			refused(t, r, s, 7, 7, 5)
+			// The timestamp verified, which names a snapshot. That snapshot is
+			// refused, and what it says of the targets is not remembered.
+			saw(t, s, versions{root, 7, 7, 6, 5})
+			refused(t, r, s, 7, 7, 5)
+			taken(t, r, s, 7, 7, 6)
 		}
+	})
+	t.Run("after a refresh without the snapshot", func(t *testing.T) {
+		r, s := setUp(t)
+		without(t, r, s, "/6.snapshot.json", 6, 6, 6)
+		saw(t, s, versions{1, 6, 6, 5, 5})
+		refused(t, r, s, 5, 6, 6)
+		refused(t, r, s, 6, 5, 6)
+		// Nothing that verified has named any newer targets.
+		taken(t, r, s, 6, 6, 5)
+	})
+	// Such a snapshot is signed, but the framework does not take it.
+	t.Run("but not after a snapshot that the timestamp does not name", func(t *testing.T) {
+		r, s := setUp(t)
+		r.at(9, 9, 9)
+		other := r.files["/9.snapshot.json"]
+		r.at(6, 6, 6)
+		r.files["/6.snapshot.json"] = other
+		if _, err := r.refresh(s); err == nil || errors.Is(err, errOlder) {
+			t.Errorf("the refresh took another snapshot: %v", err)
+		}
+		saw(t, s, versions{1, 6, 6, 5, 5})
+		taken(t, r, s, 7, 7, 6)
+	})
+	t.Run("after metadata that was refused", func(t *testing.T) {
+		r, s := setUp(t)
+		refused(t, r, s, 6, 6, 4)
+		saw(t, s, versions{1, 6, 6, 5, 5})
+		refused(t, r, s, 5, 5, 5)
+		taken(t, r, s, 6, 6, 5)
 	})
 	// A role with new keys starts anew, and no other does but the snapshot
 	// with the timestamp's.
@@ -449,6 +533,22 @@ func TestARefreshNeverGoesBack(t *testing.T) {
 		refused(t, r, s, 2, 1, 2)
 		refused(t, r, s, 2, 2, 1)
 	})
+	// What a snapshot named starts anew with the snapshot, whose lost key can
+	// have named any version, and with the targets.
+	t.Run("but for the targets that a snapshot named, with new keys", func(t *testing.T) {
+		for _, role := range []string{metadata.TIMESTAMP, metadata.SNAPSHOT, metadata.TARGETS} {
+			r, s := setUp(t)
+			without(t, r, s, "/999.targets.json", 6, 6, 999)
+			refused(t, r, s, 7, 7, 6)
+			r.own = map[string]signer{role: newSigner(t)}
+			r.addRoot(r.signer, r.signer)
+			if role != metadata.TARGETS {
+				// The targets' own metadata, which verified, is not forgotten.
+				refused(t, r, s, 8, 8, 4)
+			}
+			taken(t, r, s, 8, 8, 5)
+		}
+	})
 }
 
 func TestTheKeysOfARoleAreTheSame(t *testing.T) {
@@ -476,12 +576,12 @@ func TestTheKeysOfARoleAreTheSame(t *testing.T) {
 	}
 }
 
-// A refresh whose caller has left returns no root, however far it came. It
-// keeps what it saw only if the caller was still there when all of the
-// metadata had been verified.
+// A refresh whose caller has left returns no root, however far it came. What
+// it had verified until then is the least from then on, as after any other.
 func TestARefreshThatItsCallerEnded(t *testing.T) {
 	r := newRepository(t, readSealingVectors(t).TrustedRootJSON)
-	for i, want := range []versions{{}, {}, {}, {}, {1, 1, 1, 1}} { // As each of the five files arrives.
+	// The caller leaves as each of the five files arrives.
+	for i, want := range []versions{{1, 0, 0, 0, 0}, {1, 1, 1, 0, 0}, {1, 1, 1, 1, 0}, {1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}} {
 		s, asked := new(source), 0
 		ctx, cancel := context.WithCancel(context.Background())
 		root, err := s.refreshFrom(ctx, func(ctx context.Context, url string, limit int64) (int, []byte, error) {
@@ -498,6 +598,104 @@ func TestARefreshThatItsCallerEnded(t *testing.T) {
 		if got := versionsSeen(s); got != want {
 			t.Errorf("ended at file %d the versions %v were seen, want %v", i+1, got, want)
 		}
+	}
+}
+
+// repositorySource is this module's source, with the test's repository in the
+// place of Sigstore's.
+type repositorySource struct {
+	source
+	packaged   sigstorelink.Root
+	repository *repository
+	errs       []error // What each refresh returned.
+}
+
+func (s *repositorySource) Packaged() (sigstorelink.Root, error) { return s.packaged, nil }
+
+func (s *repositorySource) Refresh(ctx context.Context, fetch sigstorelink.Fetch) (sigstorelink.Root, error) {
+	root, err := s.refreshFrom(ctx, fetch, repositoryURL, s.repository.roots[0])
+	s.errs = append(s.errs, err)
+	return root, err
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// The time of a refresh can be over, or its caller can leave, while a file of
+// the repository is on its way. Here the checker itself ends the refresh: what
+// had verified by then is the least that its next refresh takes.
+func TestWhatVerifiedCountsHoweverTheRefreshEnded(t *testing.T) {
+	vectors := readSealingVectors(t)
+	for name, leaves := range map[string]bool{"its time is over": false, "its caller leaves": true} {
+		// The clock of a bubble moves only when everything in it waits.
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRepository(t, vectors.TrustedRootJSON)
+				s := &repositorySource{packaged: rootOf(t, vectors.TrustedRootJSON).Root, repository: r}
+				r.at(5, 5, 5)
+				if _, err := r.refresh(&s.source); err != nil {
+					t.Fatal(err)
+				}
+				r.at(6, 6, 6)
+				ctx, leave := context.WithCancel(context.Background())
+				defer leave()
+				transport := roundTrip(func(request *http.Request) (*http.Response, error) {
+					served := pages{
+						sealedtrust.KeySetURL:              vectors.JWKSJSON,
+						primaryHost + listPath:             vectors.Valid.CustodyListJSON,
+						primaryHost + listPath + ".bundle": vectors.Valid.CustodyBundleJSON,
+					}
+					for path, file := range r.files {
+						served[repositoryURL+path] = string(file)
+					}
+					if request.URL.String() == repositoryURL+"/6.targets.json" {
+						if leaves {
+							leave()
+						}
+						<-request.Context().Done()
+						return nil, request.Context().Err()
+					}
+					return served.RoundTrip(request)
+				})
+				// A fetch may take longer than the 30 seconds of a refresh, so
+				// that it is the refresh that ends.
+				checker := sealedtrust.New(sealedtrust.Config{Source: s, FetchPatience: time.Minute,
+					Transport: func() (http.RoundTripper, error) { return transport, nil }})
+				check := func(ctx context.Context) error {
+					_, err := checker.Check(ctx, []byte(vectors.Valid.AnswerJSON), time.Unix(vectors.Now, 0), []string{sealedfmt.SuiteXWing, sealedfmt.SuiteX25519})
+					return err
+				}
+
+				started, wait, ended := time.Now(), 30*time.Second, context.DeadlineExceeded
+				err := check(ctx)
+				if leaves {
+					wait, ended = 0, context.Canceled
+					if !errors.Is(err, ended) {
+						t.Errorf("the check of the caller that left returned %v", err)
+					}
+				} else if err != nil {
+					t.Errorf("the check did not go on with the packaged root: %v", err)
+				}
+				if took := time.Since(started); took != wait || len(s.errs) != 1 || !errors.Is(s.errs[0], ended) {
+					t.Fatalf("the check ended after %v, and its refreshes returned %v", took, s.errs)
+				}
+				if got, want := versionsSeen(&s.source), (versions{1, 6, 6, 6, 5}); got != want {
+					t.Errorf("the versions %v were seen, want %v", got, want)
+				}
+
+				r.at(5, 5, 5)
+				if !leaves {
+					time.Sleep(10 * time.Minute) // The next refresh is due then, and at once for a caller that left.
+				}
+				if err := check(context.Background()); err != nil {
+					t.Errorf("the check did not go on with the packaged root: %v", err)
+				}
+				if len(s.errs) != 2 || !errors.Is(s.errs[1], errOlder) {
+					t.Errorf("the refreshes returned %v", s.errs)
+				}
+			})
+		})
 	}
 }
 

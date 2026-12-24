@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,6 +280,117 @@ func TestARefreshThatRunsOutOfItsOwnTimeHasFailed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Another check's decision can hold the history while a refresh ends. If the
+// caller leaves before the refresh can be written down, or the refresh's own
+// time is over, that is what counts, and not what the refresh returned.
+func TestARefreshIsJudgedInTheHoldThatWritesIt(t *testing.T) {
+	for name, leaves := range map[string]bool{"its caller left": true, "its own time is over": false} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			answer := b.serve(newEvidence())
+			key := b.passed(answer, testNow)
+			first, due := b.attempt, testNow+12*3600
+			b.clock.set(due)
+
+			held, goOn, decided := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				decided <- b.Decide(context.Background(), key, func() time.Time { return time.Unix(testNow, 0) },
+					func() error { close(held); <-goOn; return nil })
+			}()
+			<-held
+
+			// The clock is read as the refresh has returned, before the wait
+			// for the history.
+			var refresh context.Context
+			returned := make(chan struct{})
+			isBack := sync.OnceFunc(func() { close(returned) })
+			b.source.onRefresh = func(ctx context.Context, _ sigstorelink.Fetch) { refresh = ctx }
+			b.config.Clock = func() time.Time {
+				if refresh != nil {
+					isBack()
+				}
+				return b.clock.time()
+			}
+			if !leaves {
+				b.config.RefreshPatience = 200 * time.Millisecond
+			}
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			checked := make(chan error, 1)
+			go func() { _, err := b.Check(ctx, answer, time.Unix(testNow, 0), testSuites); checked <- err }()
+			<-returned
+			if leaves {
+				leave()
+			}
+			<-refresh.Done()
+			close(goOn)
+			if err := <-decided; err != nil {
+				t.Error(err)
+			}
+			err := <-checked
+			b.source.onRefresh, b.config.Clock = nil, b.clock.time
+
+			if b.root.generation != 0 {
+				t.Error("the root that came too late was put in use")
+			}
+			again := due
+			if leaves {
+				if wantRefusal(t, err, 4, "canceled"); b.attempt != first || b.root.refreshFailed {
+					t.Errorf("the refresh was written down: %+v", b.attempt)
+				}
+			} else {
+				if err != nil || !b.attempt.failed || !b.root.refreshFailed {
+					t.Errorf("the refresh did not count as one that failed: %+v, %v", b.attempt, err)
+				}
+				again = due + 600
+				b.clock.set(again - 1)
+				if b.passed(answer, testNow); b.source.refreshed() != 2 {
+					t.Errorf("%d refreshes a second before the next is due", b.source.refreshed())
+				}
+			}
+			b.clock.set(again)
+			if b.passed(answer, testNow); b.source.refreshed() != 3 || b.root.generation != 1 {
+				t.Errorf("%d refreshes, generation %d", b.source.refreshed(), b.root.generation)
+			}
+		})
+	}
+}
+
+// leavingContext is the context of a caller that acts right after each look at
+// it.
+type leavingContext struct {
+	context.Context
+	looked func()
+}
+
+func (c leavingContext) Err() error {
+	defer c.looked()
+	return c.Context.Err()
+}
+
+// The refresh's own context ends with its caller's. A caller that leaves while
+// the two are looked at does not make the refresh one that failed.
+func TestACallerThatLeavesIsNoFailedRefresh(t *testing.T) {
+	b := newBench(t)
+	answer := b.serve(newEvidence())
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	var ended atomic.Bool
+	b.source.onRefresh = func(context.Context, sigstorelink.Fetch) { ended.Store(true) }
+	caller := leavingContext{ctx, func() {
+		if ended.Load() {
+			leave()
+		}
+	}}
+	_, err := b.Check(caller, answer, time.Unix(testNow, 0), testSuites)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if b.attempt != nil && b.attempt.failed || b.root != nil && b.root.refreshFailed {
+		t.Errorf("the refresh failed: %+v, %+v", b.attempt, b.root)
 	}
 }
 

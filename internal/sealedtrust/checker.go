@@ -342,25 +342,32 @@ func (c *Checker) haveRoot(ctx context.Context, fetcher *fetcher) error {
 		return stopped(ctx, 4)
 	}
 	if !c.refreshDue() {
+		c.history.Lock()
+		defer c.history.Unlock()
 		return c.haveAnyRoot(c.attempt.failed)
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, c.config.RefreshPatience)
 	defer cancel()
 	root, err := c.source().Refresh(refreshCtx, fetcher.get)
-	if ctx.Err() != nil {
-		// The caller left. Nothing failed, and what came of it is not used:
-		// the refresh stays due.
+	ended := c.config.Clock().Round(0) // By the wall clock, which goes on while the machine sleeps.
+	c.history.Lock()
+	defer c.history.Unlock()
+	// Whether it came in time is judged by one look, in the hold that writes
+	// what came of it, because the wait for the history can outlast either
+	// context. The refresh's own is read first: it ends with the caller's, and
+	// that is no failure.
+	late, left := refreshCtx.Err() != nil, ctx.Err() != nil
+	if left {
+		// Nothing failed, and what came of it is not used: the refresh stays
+		// due.
 		return stopped(ctx, 4)
 	}
 	// One that ran out of its own time has failed, whatever it returned.
-	failed := err != nil || root == nil || refreshCtx.Err() != nil
-	ended := &attempt{ended: c.config.Clock().Round(0), failed: failed} // By the wall clock, which goes on while the machine sleeps.
-	defer func() { c.attempt = ended }()
+	failed := late || err != nil || root == nil
+	c.attempt = &attempt{ended: ended, failed: failed}
 	if failed {
 		return c.haveAnyRoot(true)
 	}
-	c.history.Lock()
-	defer c.history.Unlock()
 	next := &rootInUse{Root: root}
 	if c.root != nil {
 		next.generation = c.root.generation + 1
@@ -370,10 +377,9 @@ func (c *Checker) haveRoot(ctx context.Context, fetcher *fetcher) error {
 }
 
 // haveAnyRoot keeps the root in use, or puts the packaged one in use where
-// there is none yet. refreshFailed is whether the last refresh failed.
+// there is none yet. refreshFailed is whether the last refresh failed. The
+// caller holds the history.
 func (c *Checker) haveAnyRoot(refreshFailed bool) error {
-	c.history.Lock()
-	defer c.history.Unlock()
 	if c.root != nil {
 		kept := *c.root
 		kept.refreshFailed = refreshFailed

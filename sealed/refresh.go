@@ -61,9 +61,16 @@ func (s *source) Refresh(ctx context.Context, fetch sigstorelink.Fetch) (next si
 	return s.refreshFrom(ctx, fetch, tuf.DefaultMirror, tuf.DefaultRoot())
 }
 
-func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repository string, start []byte) (sigstorelink.Root, error) {
+func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repository string, start []byte) (next sigstorelink.Root, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// What comes of a refresh once ctx has ended comes too late to be used. The
+	// error is then ctx's own, and not what the updater made of it.
+	defer func() {
+		if ended := ctx.Err(); ended != nil {
+			next, err = nil, ended
+		}
+	}()
 	settings, err := config.New(repository, start)
 	if err != nil {
 		return nil, err
@@ -75,12 +82,9 @@ func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repo
 	if err != nil {
 		return nil, err
 	}
-	refreshErr := update.Refresh()
-	// Nothing is kept once the caller has left, however far the refresh came.
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// What was verified stays seen, also where the refresh fails after it.
+	refreshErr := refreshMetadata(update)
+	// What was verified is the least from now on, however the refresh ended:
+	// also where a file could not be had, its time was over or its caller left.
 	if err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {
 		return nil, err
 	}
@@ -99,10 +103,19 @@ func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repo
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err // It came too late to be used.
-	}
 	return refreshed, nil
+}
+
+// refreshMetadata runs the updater. Signed metadata without a member that it
+// counts on can make it panic. That is an error here already, so that what was
+// verified until then is kept.
+func refreshMetadata(update *updater.Updater) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errGaveUp
+		}
+	}()
+	return update.Refresh()
 }
 
 // repositoryFetcher fetches the repository's files for the updater, through
@@ -129,16 +142,22 @@ func (f repositoryFetcher) DownloadFile(url string, limit int64, _ time.Duration
 // root, and the least version that each other role may have now. The framework
 // has a client keep them from one update to the next. The updater does it with
 // files in a cache, which this package does not have.
+//
+// The targets have two of them. named is the version that a verified snapshot
+// named: it is part of what is remembered of the snapshot, and there also
+// where the targets' own metadata could not be had. targets is the version of
+// that metadata itself, once it was fetched and verified.
 type seen struct {
-	root                         metadata.RootType
-	timestamp, snapshot, targets int64
+	root                                metadata.RootType
+	timestamp, snapshot, named, targets int64
 }
 
 // keep holds what an update verified, as far as it came, against what was
 // seen before, and remembers it up to the first that is older. Under a new
 // version of the root a role with the same keys and threshold keeps its least
 // version, and one whose keys changed starts anew (with the timestamp's keys
-// the snapshot too): that is how the framework recovers from a lost key.
+// the snapshot too): that is how the framework recovers from a lost key, which
+// may have signed far too high a version, of its own role or of one it names.
 func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 	root := verified.Root.Signed
 	if root.Version < s.root.Version {
@@ -146,13 +165,13 @@ func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 	}
 	if root.Version > s.root.Version {
 		if !sameKeys(s.root, root, metadata.TIMESTAMP) {
-			s.timestamp, s.snapshot = 0, 0
+			s.timestamp, s.snapshot, s.named = 0, 0, 0
 		}
 		if !sameKeys(s.root, root, metadata.SNAPSHOT) {
-			s.snapshot = 0
+			s.snapshot, s.named = 0, 0
 		}
 		if !sameKeys(s.root, root, metadata.TARGETS) {
-			s.targets = 0
+			s.named, s.targets = 0, 0
 		}
 		s.root = root
 	}
@@ -164,6 +183,15 @@ func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 			return errOlder
 		}
 		s.timestamp, s.snapshot = timestamp.Signed.Version, snapshot.Version
+	}
+	// The updater also holds a snapshot that it refused, because it is not the
+	// one that the timestamp names. Nothing is learned from that.
+	if snapshot := verified.Snapshot; snapshot != nil && snapshot.Signed.Version == s.snapshot {
+		targets := snapshot.Signed.Meta[metadata.TARGETS+".json"]
+		if targets == nil || targets.Version < s.named {
+			return errOlder
+		}
+		s.named = targets.Version
 	}
 	if targets := verified.Targets[metadata.TARGETS]; targets != nil {
 		if targets.Signed.Version < s.targets {
