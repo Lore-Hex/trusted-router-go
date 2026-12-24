@@ -321,6 +321,19 @@ func TestAListThatHoldsOnlyAtTheDecision(t *testing.T) {
 		_, err := b.decideAt(key, testNow+1)
 		wantRefusal(t, err, 4, "custody_list_superseded")
 	})
+	t.Run("after another check accepted a later one", func(t *testing.T) {
+		b, answer, key := setUp(t)
+		later := signedAt(testNow + 302)
+		b.hosts(later, signedPair{})
+		b.uses(answer, testNow+2, later)
+		sealed, err := b.decideAt(key, testNow+2)
+		if wantRefusal(t, err, 4, "custody_list_superseded"); sealed != 0 {
+			t.Error("the seal was started")
+		}
+		// The history has not gone back to the one that was ahead.
+		b.hosts(ahead, signedPair{})
+		b.refuses(answer, testNow+2, 4, "custody_list_rollback")
+	})
 	t.Run("after another check accepted other bytes of its time", func(t *testing.T) {
 		b, answer, key := setUp(t)
 		b.hosts(sign(append(bytes.Clone(ahead.list), ' '), testNow+301), signedPair{})

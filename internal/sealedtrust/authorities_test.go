@@ -94,7 +94,7 @@ func withTheEnvironment(t *testing.T, url string) {
 		return nil, errors.New("no network")
 	}}
 	ctx := context.Background()
-	fetcher, err := New(Config{Source: &rootSource{}}).ownFetcher()
+	fetcher, err := New(Config{Source: &rootSource{}}).ownFetcher(ctx)
 	if err != nil {
 		// Since Go 1.27 the variables replace the system's own verifier on
 		// these systems too, and there is no other way to it.
@@ -218,7 +218,53 @@ func TestAClientThatCannotBeMadeRefusesCheck2(t *testing.T) {
 	if n := len(b.network.fetched()); n != 5 {
 		t.Errorf("%d fetches", n)
 	}
-	if New(Config{}).config.FetchPatience != 10*time.Second {
-		t.Error("a fetch has another time")
+	if config := New(Config{}).config; config.FetchPatience != 10*time.Second || config.RefreshPatience != 30*time.Second {
+		t.Errorf("a fetch has %v, and a refresh %v", config.FetchPatience, config.RefreshPatience)
+	}
+}
+
+// All checks share one start of the client, which reads the certificate
+// authorities. None waits for it longer than its own context allows, the one
+// that made it included.
+func TestNoCheckWaitsForTheStartAfterItsCallerLeft(t *testing.T) {
+	b := newBench(t)
+	answer := b.serve(newEvidence())
+	const checks = 2
+	var starts atomic.Int64
+	started, goOn := make(chan struct{}, checks+1), make(chan struct{})
+	b.config.Transport = func() (http.RoundTripper, error) {
+		starts.Add(1)
+		started <- struct{}{}
+		<-goOn
+		return b.network, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	left := make(chan error, checks)
+	for i := range checks {
+		go func() { _, err := b.Check(ctx, answer, time.Unix(testNow, 0), testSuites); left <- err }()
+		if i == 0 {
+			<-started
+		}
+	}
+	cancel()
+	for range checks {
+		select {
+		case err := <-left:
+			if wantRefusal(t, err, 2, "canceled"); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a check waited on after its context had ended")
+		}
+	}
+	if len(b.network.fetched()) != 0 {
+		t.Error("evidence was fetched")
+	}
+	// The start goes on, and the next check uses what it made.
+	close(goOn)
+	b.passed(answer, testNow)
+	if n := starts.Load(); n != 1 {
+		t.Errorf("the client was made %d times", n)
 	}
 }

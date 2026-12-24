@@ -225,26 +225,60 @@ func TestARefreshHasItsOwnTransportAndTime(t *testing.T) {
 	}
 }
 
-// A refresh that ends because its caller left did not fail: the next check
-// makes it.
+// A refresh whose caller left before it was over did not fail, and did not
+// succeed either, whatever it returned: the next check makes it.
 func TestARefreshThatItsCallerEndedStaysDue(t *testing.T) {
-	b := newBench(t)
-	answer := b.serve(newEvidence())
-	b.source.set(listRoot{}, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	b.source.onRefresh = func(context.Context, sigstorelink.Fetch) { cancel() }
-	_, err := b.Check(ctx, answer, time.Unix(testNow, 0), testSuites)
-	if wantRefusal(t, err, 4, "canceled"); !errors.Is(err, context.Canceled) {
-		t.Errorf("got %v", err)
+	for name, returned := range map[string]sigstorelink.Root{"with an error": nil, "with a root": listRoot{}} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			answer := b.serve(newEvidence())
+			b.source.set(listRoot{}, returned)
+			ctx, cancel := context.WithCancel(context.Background())
+			b.source.onRefresh = func(context.Context, sigstorelink.Fetch) { cancel() }
+			_, err := b.Check(ctx, answer, time.Unix(testNow, 0), testSuites)
+			if wantRefusal(t, err, 4, "canceled"); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v", err)
+			}
+			if b.root != nil || b.attempt != nil || b.newest != nil {
+				t.Error("the ended check left something behind")
+			}
+			b.source.onRefresh = nil
+			b.source.set(refusingRoot{}, listRoot{})
+			b.passed(answer, testNow)
+			if n := b.source.refreshed(); n != 2 {
+				t.Errorf("%d refreshes", n)
+			}
+		})
 	}
-	if b.root != nil || b.attempt != nil || b.newest != nil {
-		t.Error("the ended check left something behind")
-	}
-	b.source.onRefresh = nil
-	b.source.set(refusingRoot{}, listRoot{})
-	b.passed(answer, testNow)
-	if n := b.source.refreshed(); n != 2 {
-		t.Errorf("%d refreshes", n)
+}
+
+// A refresh that runs out of its own time has failed, whatever it returned:
+// the check goes on without it, and the next refresh is due 10 minutes later.
+func TestARefreshThatRunsOutOfItsOwnTimeHasFailed(t *testing.T) {
+	for name, returned := range map[string]sigstorelink.Root{"with an error": nil, "with a root": refusingRoot{}} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.config.RefreshPatience = 20 * time.Millisecond
+			answer := b.serve(newEvidence())
+			b.source.set(listRoot{}, returned)
+			b.source.onRefresh = func(ctx context.Context, _ sigstorelink.Fetch) { <-ctx.Done() }
+			b.passed(answer, testNow)
+			if !b.root.packaged || !b.root.refreshFailed {
+				t.Errorf("the root in use is %+v", b.root)
+			}
+			b.source.onRefresh = nil
+			b.source.set(refusingRoot{}, listRoot{})
+			for _, at := range []struct {
+				now       int64
+				refreshes int
+			}{{testNow + 599, 1}, {testNow + 600, 2}} {
+				b.clock.set(at.now)
+				b.passed(answer, testNow)
+				if n := b.source.refreshed(); n != at.refreshes {
+					t.Errorf("%d refreshes at %d, want %d", n, at.now, at.refreshes)
+				}
+			}
+		})
 	}
 }
 

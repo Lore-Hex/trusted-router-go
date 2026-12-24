@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -166,14 +167,38 @@ func TestAnAnswerIsTakenAsItIsOrNotAtAll(t *testing.T) {
 	}
 }
 
-// A header given twice is read as a whole.
+// An answer names no coding, or identity once. An empty header is not none,
+// and one given twice is read as a whole.
 func TestEveryCodingOfAnAnswerCounts(t *testing.T) {
+	var codings []string
 	h := newHost(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header()["Content-Encoding"] = []string{"identity", "gzip"}
+		if codings != nil {
+			w.Header()["Content-Encoding"] = codings
+		}
 		_, _ = io.WriteString(w, "page")
 	})
-	status, body, err := h.get(4)
-	unanswered(t, status, body, err)
+	for _, test := range []struct {
+		codings []string
+		taken   bool
+	}{
+		{nil, true},
+		{[]string{"identity"}, true},
+		{[]string{"IDENTITY"}, true},
+		{[]string{""}, false},
+		{[]string{"identity", "identity"}, false},
+		{[]string{"identity, identity"}, false},
+		{[]string{"identity", ""}, false},
+		{[]string{"identity", "gzip"}, false},
+		{[]string{"gzip", "identity"}, false},
+	} {
+		codings = test.codings
+		status, body, err := h.get(4)
+		if !test.taken {
+			unanswered(t, status, body, err)
+		} else if status != http.StatusOK || string(body) != "page" || err != nil {
+			t.Errorf("with the codings %q the fetch returned %d, %q, %v", test.codings, status, body, err)
+		}
+	}
 }
 
 func TestOnlyATrustedServerOverTLSIsAsked(t *testing.T) {
@@ -219,14 +244,31 @@ func TestOnlyATrustedServerOverTLSIsAsked(t *testing.T) {
 	}
 }
 
+// A call whose caller has left sends nothing, whatever its transport would do.
+func TestAnEndedCallSendsNothing(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	leave()
+	n := new(network)
+	status, body, err := newFetcher(n, time.Minute).get(ctx, KeySetURL, 4)
+	if unanswered(t, status, body, err); len(n.fetched()) != 0 {
+		t.Errorf("the fetches were %v", n.fetched())
+	}
+}
+
 func TestATransportOfItsOwn(t *testing.T) {
 	transport := transportTrusting(nil)
 	if transport.Proxy != nil || transport.TLSClientConfig.KeyLogWriter != nil || transport.TLSClientConfig.InsecureSkipVerify ||
 		transport.ForceAttemptHTTP2 || !transport.DisableKeepAlives || !transport.DisableCompression {
 		t.Errorf("%+v", transport)
 	}
-	if newFetcher(transport, time.Second).client.Jar != nil {
-		t.Error("the fetches share cookies")
+	if transport.MaxResponseHeaderBytes != 64<<10 {
+		t.Errorf("the headers of an answer have the limit %d", transport.MaxResponseHeaderBytes)
+	}
+	if dialer.Timeout != 10*time.Second || transport.TLSHandshakeTimeout != 10*time.Second {
+		t.Errorf("a connection has %v to be opened, and %v for its handshake", dialer.Timeout, transport.TLSHandshakeTimeout)
+	}
+	if newFetcher(transport, time.Second).client(context.Background()).Jar != nil {
+		t.Error("the fetches keep cookies")
 	}
 }
 
@@ -295,6 +337,88 @@ func TestAFetchThatStallsIsGivenUp(t *testing.T) {
 			unanswered(t, status, got, err)
 			if took := time.Since(started); took > patience+3*time.Second {
 				t.Errorf("the fetch went on for %v after its caller left", took)
+			}
+		})
+	}
+}
+
+// A fetch that has stalled ends in one of two ways: its time is up, or its
+// caller leaves.
+var endings = []struct {
+	name     string
+	patience time.Duration
+	leaves   bool
+}{
+	{"its time is up", 300 * time.Millisecond, false},
+	{"its caller leaves", time.Minute, true},
+}
+
+// Nothing of a fetch goes on after it. A server that accepts and then says
+// nothing sees the connection closed.
+func TestAStalledHandshakeEndsWithItsFetch(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	for _, test := range endings {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			closed := make(chan error, 1)
+			go func() {
+				connection, err := silent.Accept()
+				if err != nil {
+					closed <- err
+					return
+				}
+				defer connection.Close()
+				_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+				_, err = connection.Read(make([]byte, 1))
+				if test.leaves {
+					leave()
+				}
+				if err == nil {
+					_, err = io.Copy(io.Discard, connection)
+				}
+				closed <- err
+			}()
+			status, body, err := newFetcher(transportTrusting(x509.NewCertPool()), test.patience).get(ctx, "https://"+silent.Addr().String(), 4)
+			unanswered(t, status, body, err)
+			select {
+			case err := <-closed:
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Error("the connection was still open 5 seconds later")
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the server saw no connection")
+			}
+		})
+	}
+}
+
+// Neither does a connection that is still being opened.
+func TestAStalledDialEndsWithItsFetch(t *testing.T) {
+	for _, test := range endings {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			ended := make(chan struct{})
+			transport := transportTrusting(x509.NewCertPool())
+			transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				if test.leaves {
+					leave()
+				}
+				<-ctx.Done()
+				close(ended)
+				return nil, ctx.Err()
+			}
+			status, body, err := newFetcher(transport, test.patience).get(ctx, "https://trust.example.invalid", 4)
+			unanswered(t, status, body, err)
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Error("the connection was still being opened 5 seconds later")
 			}
 		})
 	}

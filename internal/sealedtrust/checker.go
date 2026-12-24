@@ -49,6 +49,9 @@ type Config struct {
 	Clock func() time.Time
 	// FetchPatience is the time of one fetch in all; 0 is 10 seconds.
 	FetchPatience time.Duration
+	// RefreshPatience is the time of one whole refresh of the root; 0 is 30
+	// seconds.
+	RefreshPatience time.Duration
 }
 
 // A Checker makes all six checks, on evidence it fetches for itself. It keeps
@@ -57,9 +60,11 @@ type Config struct {
 type Checker struct {
 	config Config
 
-	// fetcher is made at the first check, under making.
-	making  sync.Mutex
-	fetcher *fetcher
+	// starting guards started: the start of the fetcher, which the first
+	// check makes and all of them wait for. It is nil again after one that
+	// failed.
+	starting sync.Mutex
+	started  *start
 
 	// refreshing is held, by the one value it has room for, by the check
 	// that looks whether the root is due for a refresh and makes it. The
@@ -73,6 +78,14 @@ type Checker struct {
 	history sync.Mutex
 	root    *rootInUse
 	newest  *custodyList
+}
+
+// A start is the making of the fetcher, which reads the system's certificate
+// authorities. Those are files, and a file can keep its reader waiting.
+type start struct {
+	done    chan struct{} // Closed once the rest is set.
+	fetcher *fetcher
+	err     error
 }
 
 // attempt is when a refresh ended, by the wall clock, and whether it failed.
@@ -116,6 +129,9 @@ func New(config Config) *Checker {
 	}
 	if config.FetchPatience == 0 {
 		config.FetchPatience = fetchPatience
+	}
+	if config.RefreshPatience == 0 {
+		config.RefreshPatience = refreshPatience
 	}
 	return &Checker{config: config, refreshing: make(chan struct{}, 1)}
 }
@@ -182,7 +198,7 @@ func (c *Checker) Check(ctx context.Context, answer []byte, now time.Time, suite
 	if err != nil {
 		return nil, err
 	}
-	fetcher, err := c.ownFetcher()
+	fetcher, err := c.ownFetcher(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -247,19 +263,39 @@ func (c *Checker) judge(parsed envelope, keys []json.RawMessage, lists []signedL
 	}, nil
 }
 
-// ownFetcher returns the fetcher of the evidence. One that cannot be made is
-// tried again at the next check.
-func (c *Checker) ownFetcher() (*fetcher, error) {
-	c.making.Lock()
-	defer c.making.Unlock()
-	if c.fetcher == nil {
-		transport, err := c.config.Transport()
-		if err != nil {
-			return nil, refuse(2, "trust_client_unavailable", "the client for the trust fetches could not be made: this system's own certificate authorities were not found, and those that SSL_CERT_FILE or SSL_CERT_DIR name are not used")
-		}
-		c.fetcher = newFetcher(transport, c.config.FetchPatience)
+// ownFetcher returns the fetcher of the evidence, once the one start that all
+// checks share has made it. Each waits for that no longer than its own context
+// allows. After a start that failed the next check makes another.
+func (c *Checker) ownFetcher(ctx context.Context) (*fetcher, error) {
+	c.starting.Lock()
+	started := c.started
+	if started == nil {
+		started = &start{done: make(chan struct{})}
+		c.started = started
+		go c.makeFetcher(started)
 	}
-	return c.fetcher, nil
+	c.starting.Unlock()
+	select {
+	case <-started.done:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		return nil, stopped(ctx, 2)
+	}
+	return started.fetcher, started.err
+}
+
+func (c *Checker) makeFetcher(started *start) {
+	defer close(started.done)
+	transport, err := c.config.Transport()
+	if err != nil {
+		started.err = refuse(2, "trust_client_unavailable", "the client for the trust fetches could not be made: this system's own certificate authorities were not found, and those that SSL_CERT_FILE or SSL_CERT_DIR name are not used")
+		c.starting.Lock()
+		c.started = nil
+		c.starting.Unlock()
+		return
+	}
+	started.fetcher = newFetcher(transport, c.config.FetchPatience)
 }
 
 // fetchKeySet fetches check 2's evidence.
@@ -308,13 +344,16 @@ func (c *Checker) haveRoot(ctx context.Context, fetcher *fetcher) error {
 	if !c.refreshDue() {
 		return c.haveAnyRoot(c.attempt.failed)
 	}
-	refreshCtx, cancel := context.WithTimeout(ctx, refreshPatience)
+	refreshCtx, cancel := context.WithTimeout(ctx, c.config.RefreshPatience)
 	defer cancel()
 	root, err := c.source().Refresh(refreshCtx, fetcher.get)
-	failed := err != nil || root == nil
-	if failed && ctx.Err() != nil {
-		return stopped(ctx, 4) // The caller left; nothing failed. The refresh stays due.
+	if ctx.Err() != nil {
+		// The caller left. Nothing failed, and what came of it is not used:
+		// the refresh stays due.
+		return stopped(ctx, 4)
 	}
+	// One that ran out of its own time has failed, whatever it returned.
+	failed := err != nil || root == nil || refreshCtx.Err() != nil
 	ended := &attempt{ended: c.config.Clock().Round(0), failed: failed} // By the wall clock, which goes on while the machine sleeps.
 	defer func() { c.attempt = ended }()
 	if failed {

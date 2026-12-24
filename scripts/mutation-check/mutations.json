@@ -832,6 +832,15 @@
     "go": "go1.26"
   },
   {
+    "name": "decision-later-list-of-another-check",
+    "file": "internal/sealedtrust/history.go",
+    "before": "c.newest == nil || other.issuedAt > c.newest.issuedAt",
+    "after": "c.newest == nil || other.issuedAt != c.newest.issuedAt",
+    "test": "TestAListThatHoldsOnlyAtTheDecision",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
     "name": "decision-superseded",
     "file": "internal/sealedtrust/history.go",
     "before": "if c.newest == nil || !c.newest.same(fresh.chosen) {",
@@ -879,17 +888,35 @@
   {
     "name": "refresh-ended-by-its-caller",
     "file": "internal/sealedtrust/checker.go",
-    "before": "\tif failed && ctx.Err() != nil {\n\t\treturn stopped(ctx, 4) // The caller left; nothing failed. The refresh stays due.\n\t}\n",
+    "before": "\tif ctx.Err() != nil {\n\t\t// The caller left. Nothing failed, and what came of it is not used:\n\t\t// the refresh stays due.\n\t\treturn stopped(ctx, 4)\n\t}\n",
     "after": "",
     "test": "TestARefreshThatItsCallerEndedStaysDue",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
   },
   {
+    "name": "refresh-ended-after-its-success",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif ctx.Err() != nil {\n\t\t// The caller left.",
+    "after": "\tif err != nil && ctx.Err() != nil {\n\t\t// The caller left.",
+    "test": "TestARefreshThatItsCallerEndedStaysDue",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-own-time",
+    "file": "internal/sealedtrust/checker.go",
+    "before": " || refreshCtx.Err() != nil",
+    "after": "",
+    "test": "TestARefreshThatRunsOutOfItsOwnTimeHasFailed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
     "name": "refresh-wait-ends-with-the-caller",
     "file": "internal/sealedtrust/checker.go",
-    "before": "\tcase <-ctx.Done():\n",
-    "after": "",
+    "before": "\t\tdefer func() { <-c.refreshing }()\n\tcase <-ctx.Done():\n",
+    "after": "\t\tdefer func() { <-c.refreshing }()\n",
     "test": "TestWaitingForAnotherChecksRefresh",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
@@ -960,9 +987,99 @@
   {
     "name": "fetch-coding",
     "file": "internal/sealedtrust/fetch.go",
-    "before": "coding != \"\" && !strings.EqualFold(coding, \"identity\") || ",
-    "after": "coding == \"-\" || ",
+    "before": "!asItIs(response.Header.Values(\"Content-Encoding\")) || ",
+    "after": "",
     "test": "TestAnAnswerIsTakenAsItIsOrNotAtAll",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-coding-empty",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "return len(codings) == 0 || ",
+    "after": "return strings.Join(codings, \"\") == \"\" || ",
+    "test": "TestEveryCodingOfAnAnswerCounts",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-coding-twice",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "len(codings) == 1 && ",
+    "after": "",
+    "test": "TestEveryCodingOfAnAnswerCounts",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-header-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\t\tMaxResponseHeaderBytes: maxFetchHeaderBytes,\n",
+    "after": "",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-dial-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "net.Dialer{Timeout: fetchPatience}",
+    "after": "net.Dialer{}",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-handshake-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\t\tTLSHandshakeTimeout:    fetchPatience,\n",
+    "after": "",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-ends-its-dial",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "dial(ctx, network, address)",
+    "after": "dial(context.WithoutCancel(ctx), network, address)",
+    "test": "TestAStalledDialEndsWithItsFetch",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-ends-its-connection",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "context.AfterFunc(ctx, func() {",
+    "after": "context.AfterFunc(context.WithoutCancel(ctx), func() {",
+    "test": "TestAStalledHandshakeEndsWithItsFetch",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-wait-ends-with-the-caller",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tcase <-started.done:\n\tcase <-ctx.Done():\n",
+    "after": "\tcase <-started.done:\n",
+    "test": "TestNoCheckWaitsForTheStartAfterItsCallerLeft",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-shared",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "if started == nil {",
+    "after": "if true {",
+    "test": "TestNoCheckWaitsForTheStartAfterItsCallerLeft",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-again-after-a-failure",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\t\tc.started = nil\n",
+    "after": "",
+    "test": "TestAClientThatCannotBeMadeRefusesCheck2",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
   },
@@ -971,7 +1088,7 @@
     "file": "internal/sealedtrust/fetch.go",
     "before": "\tif ctx.Err() != nil {\n\t\treturn 0, nil, errUnanswered // An ended call sends nothing.\n\t}\n",
     "after": "",
-    "test": "TestACallersContextEndsEveryWaitOfACheck",
+    "test": "TestAnEndedCallSendsNothing",
     "dir": "internal/sealedtrust",
     "go": "go1.26"
   },
