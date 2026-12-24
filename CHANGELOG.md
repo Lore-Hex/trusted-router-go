@@ -7,8 +7,10 @@
   gateway's attested sealing key, writes the sealed job file and the sealed body
   before the batch is sent, and never seals the same requests again by itself. A
   job counts as accepted once its receipt, its final summary or an answer has
-  verified, each of which the key's epoch signs. `Results` checks the summary
-  and the whole set of answers before it yields one; the status and the counts
+  verified, each of which the key's epoch signs. `Results` checks the summary,
+  that the set of answers is whole, and every answer's signature before it
+  yields one, and opens each in its turn; a summary or an answer that verified
+  counts as acceptance also where it refuses the set. The status and the counts
   of a job that is running are not signed. `Resend`, `Open`, `Refresh` and
   `Wait` carry a job on from its file; a refusal, a validation error and an
   unknown-field answer are each reported plainly. Sealed batches need Go 1.26

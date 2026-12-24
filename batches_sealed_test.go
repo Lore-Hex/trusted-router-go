@@ -1332,6 +1332,62 @@ func TestResultsYieldNothingFromASetThatFailsACheck(t *testing.T) {
 	}
 }
 
+// Where Results refuses a finished read, what the read proves by itself is
+// recorded all the same: the summary, or one answer that verifies, says that
+// the job was accepted, and then it is not to be replaced.
+func TestAReadThatResultsRefusesCanProveTheAcceptance(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		read     func(*standIn, *standInJob) []byte
+		check    int
+		reason   string
+		accepted bool
+	}{
+		{"an answer is missing", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{s.answer(held, 0, answerOptions{}), s.answer(held, 1, answerOptions{})}, nil)
+		}, 2, "answer_set", true},
+		{"an answer is not in its form", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{json.RawMessage(`{}`)}, nil)
+		}, 0, "invalid_fields", true},
+		{"only the answers verify", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, nil, s.summary(held, s.epochs["other-epoch"], nil))
+		}, 1, "summary_signature", true},
+		{"nothing verifies", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{}, s.summary(held, s.epochs["other-epoch"], nil))
+		}, 1, "summary_signature", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.path("lost.sealed.json")
+			w.uncertain(t, w.request(path))
+			held := w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
+			before, body := recoveryBytes(t, path), recoveryBytes(t, bodyPathOf(path))
+			job, err := w.batches().Open(path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.s.queue(&w.s.reads, answerWith(http.StatusOK, test.read(w.s, held)))
+			results, err := collect(job.Results(context.Background(), nil))
+			if e := asSealedError(t, err); len(results) != 0 || e.Kind != SealedErrorCheck || e.Check != test.check || e.Reason != test.reason {
+				t.Fatalf("%d results, and %+v", len(results), e)
+			}
+			if !test.accepted {
+				assertUnchanged(t, path, before)
+				assertUnchanged(t, bodyPathOf(path), body)
+				return
+			}
+			if state := readJob(t, path).State; state != SealedStateAccepted || fileExists(bodyPathOf(path)) {
+				t.Errorf("the job is %s, and its body is still there: %v", state, fileExists(bodyPathOf(path)))
+			}
+			again := w.request(w.path("again.sealed.json"))
+			again.Replaces = path
+			if _, err := w.batches().Create(context.Background(), again); asSealedError(t, err).Reason != "already_accepted" {
+				t.Errorf("a job that was accepted was replaced: %v", err)
+			}
+		})
+	}
+}
+
 func TestPartialResultsAreVerifiedAndNeverTheWhole(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("partial.sealed.json")

@@ -277,9 +277,6 @@ func TestRecoveryChecksIndependentEvidence(t *testing.T) {
 				t.Fatal("lost independent acceptance")
 			}
 			w.s.queue(&w.s.reads, answerWith(200, body), answerWith(200, body))
-			if out, err := collect(job.Results(context.Background(), nil)); err == nil || len(out) != 0 {
-				t.Fatal("accepted an incomplete result")
-			}
 			if err := os.Remove(bodyPathOf(path)); err != nil {
 				t.Fatal(err)
 			}
@@ -288,6 +285,9 @@ func TestRecoveryChecksIndependentEvidence(t *testing.T) {
 			}
 			if readJob(t, path).State != SealedStateAccepted {
 				t.Fatal("signed evidence lost")
+			}
+			if out, err := collect(job.Results(context.Background(), nil)); err == nil || len(out) != 0 {
+				t.Fatal("accepted an incomplete result")
 			}
 		})
 	}

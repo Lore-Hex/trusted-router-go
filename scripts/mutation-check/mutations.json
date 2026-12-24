@@ -259,6 +259,30 @@
     "go": "go1.26"
   },
   {
+    "name": "no-randomness-after-the-get",
+    "file": "batches_sealed.go",
+    "before": "\tkey, err := r.checker.check(ctx, answer, r.now(), suites)\n",
+    "after": "\t_, _ = newSuffix()\n\tkey, err := r.checker.check(ctx, answer, r.now(), suites)\n",
+    "test": "TestNoRandomnessIsReadAfterTheKeyIsFetched",
+    "go": "go1.26"
+  },
+  {
+    "name": "results-record-the-acceptance",
+    "file": "batches_sealed.go",
+    "before": "\t\tif _, saveErr := r.acceptEvidence(path, job, document, view); saveErr != nil {\n\t\t\treturn batchView{}, nil, nil, saveErr\n\t\t}\n",
+    "after": "",
+    "test": "TestAReadThatResultsRefusesCanProveTheAcceptance",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-id-digits",
+    "file": "batches_document.go",
+    "before": "!lowercaseHex(keyID, 32)",
+    "after": "keyID == \"\"",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
     "name": "job-file-key-id-form",
     "file": "batches_document.go",
     "before": " || !lowercaseHex(keyID, 32)",
@@ -577,6 +601,15 @@
     "file": "internal/sealedtrust/values.go",
     "before": "object, err := sealedfmt.StrictMembers(raw)",
     "after": "var object members\n\terr := json.Unmarshal(raw, &object)",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "integer-minus-zero",
+    "file": "internal/sealedtrust/values.go",
+    "before": "if digits[i] < '0' || digits[i] > '9' {",
+    "after": "if digits[i] != '-' && (digits[i] < '0' || digits[i] > '9') {",
     "test": "TestEachRuleAlone",
     "dir": "internal/sealedtrust",
     "go": "go1.26"

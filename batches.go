@@ -488,7 +488,8 @@ func (j *SealedBatchJob) Wait(ctx context.Context, timeout time.Duration) (*Seal
 // verified and opened. Nothing is yielded before the summary and the whole
 // set of answers have passed the client's checks 1 to 3; an answer that then
 // fails to open (check 4) ends the iteration with an error. One opened answer
-// is held at a time.
+// is held at a time. A summary or an answer that verified proves that the job
+// was accepted, and the job file says so then, also where the set is refused.
 func (j *SealedBatchJob) Results(ctx context.Context, opts *SealedReadOptions) iter.Seq2[SealedBatchResult, error] {
 	return sealedResults(ctx, j, opts, false)
 }

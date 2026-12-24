@@ -325,6 +325,9 @@ func TestSavedDocumentMayHaveAKeyOfAnotherSuite(t *testing.T) {
 	}{
 		{"another suite", map[string]any{"key_id": zeros, "suite": "another", "public_key": []byte{1}}, true},
 		{"another suite without a key id", map[string]any{"suite": "another", "public_key": []byte{1}}, false},
+		{"another suite with a short key id", map[string]any{"key_id": zeros[1:], "suite": "another", "public_key": []byte{1}}, false},
+		{"another suite with a key id in capitals", map[string]any{"key_id": strings.Repeat("A", 32), "suite": "another", "public_key": []byte{1}}, false},
+		{"another suite with a key id that is not hex", map[string]any{"key_id": strings.Repeat("x", 32), "suite": "another", "public_key": []byte{1}}, false},
 		{"another suite without a key", map[string]any{"key_id": zeros, "suite": "another"}, false},
 		{"no suite", map[string]any{"key_id": zeros, "public_key": []byte{1}}, false},
 		{"a known suite with another key id", map[string]any{"key_id": zeros, "suite": sealedfmt.SuiteX25519, "public_key": make([]byte, 32)}, false},

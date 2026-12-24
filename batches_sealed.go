@@ -1310,6 +1310,17 @@ func signedEvidence(document map[string]json.RawMessage, view batchView) *eviden
 	return nil
 }
 
+// acceptEvidence is for a finished read that failed a check: the job is
+// accepted all the same where something else in the read, which its epoch
+// signed for it, verifies on its own.
+func (r *sealedRuntime) acceptEvidence(path string, job jobFile, document map[string]json.RawMessage, view batchView) (jobFile, error) {
+	found := signedEvidence(document, view)
+	if found == nil {
+		return job, nil
+	}
+	return r.accept(path, job, found.receipt)
+}
+
 // evidence reads the batch by its id once and looks for what its epoch
 // signed.
 func (r *sealedRuntime) evidence(ctx context.Context, view batchView) *evidenceFound {
@@ -1497,13 +1508,11 @@ func (r *sealedRuntime) refresh(ctx context.Context, path, expectedID string, ti
 		if err != nil {
 			// A valid independent answer still proves acceptance, even
 			// though this read cannot report a verified job ending.
-			if evidence := signedEvidence(document, view); evidence != nil {
-				accepted, saveErr := r.accept(path, job, evidence.receipt)
-				if saveErr != nil {
-					return nil, saveErr
-				}
-				job = accepted
+			accepted, saveErr := r.acceptEvidence(path, job, document, view)
+			if saveErr != nil {
+				return nil, saveErr
 			}
+			job = accepted
 			return nil, checkError(err)
 		}
 		accepted, err := r.accept(path, job, nil)
@@ -1824,12 +1833,17 @@ func (r *sealedRuntime) checkedAnswers(ctx context.Context, path, expectedID str
 		}
 		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(status)+"); its answers are served once it has", 0, nil)
 	}
+	var set sealedfmt.CheckedSet
 	summary, answers, err := sealedfmt.FinishedParts(document)
-	if err != nil {
-		return batchView{}, nil, nil, checkError(err)
+	if err == nil {
+		set, err = sealedfmt.CheckAnswers(summary, answers, view.batch, view.epoch, view.signingKey)
 	}
-	set, err := sealedfmt.CheckAnswers(summary, answers, view.batch, view.epoch, view.signingKey)
 	if err != nil {
+		// No answer is given. The summary, or one answer, can prove the job's
+		// acceptance all the same.
+		if _, saveErr := r.acceptEvidence(path, job, document, view); saveErr != nil {
+			return batchView{}, nil, nil, saveErr
+		}
 		return batchView{}, nil, nil, checkError(err)
 	}
 	if _, err := r.accept(path, job, nil); err != nil {

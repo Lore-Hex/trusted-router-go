@@ -227,6 +227,10 @@ var eachRule = []struct {
 	{"a short key id", inDocument("ab", "epochs", 1, "keys", 0, "key_id"), 3, "invalid_document"},
 	{"a key without a suite", inDocument("", "epochs", 1, "keys", 0, "suite"), 3, "invalid_document"},
 	{"a public key that is not base64", inDocument("A", "epochs", 1, "keys", 0, "public_key"), 3, "invalid_document"},
+	{"a time that is written -0", func(e *evidence) {
+		put(e.document, 0, "as_of")
+		e.documentText = replaced(`"as_of":0`, `"as_of":-0`)
+	}, 3, "invalid_document"},
 	{"no result signing key", inDocument(missing, "epochs", 1, "result_signing_key"), 3, "invalid_document"},
 	{"a result signing key of another kind", inDocument("RSA", "epochs", 1, "result_signing_key", "alg"), 3, "invalid_document"},
 	{"a short result signing key", inDocument([]byte{1}, "epochs", 1, "result_signing_key", "public_key"), 3, "invalid_document"},
@@ -349,6 +353,7 @@ func TestAtTheEdgeOfEachRule(t *testing.T) {
 			put(e.document, 1, "epochs", 0, "more")
 			put(e.document, 1, "epochs", 0, "keys", 0, "more")
 		}},
+		{"a time that is 0", inDocument(0, "as_of")},
 		{"an epoch that is not preferred", inDocument(false, "epochs", 1, "preferred")},
 		{"a suite it does not know", inDocument("another", "epochs", 0, "keys", 0, "suite")},
 		{"a key of a suite it does not know beside its own two", func(e *evidence) {

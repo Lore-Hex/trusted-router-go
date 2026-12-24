@@ -196,6 +196,7 @@ type standIn struct {
 	creates  []standInAnswer
 	reads    []standInAnswer
 	deletes  []standInAnswer
+	onKey    func()
 	onCreate func(body []byte)
 	poolRun  string
 	server   *httptest.Server
@@ -718,6 +719,9 @@ func (s *standIn) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/sealing-key":
 		if r.Header.Get("Authorization") != "" {
 			s.t.Error("the sealing key was fetched with a credential")
+		}
+		if s.onKey != nil {
+			s.onKey()
 		}
 		writeJSON(w, http.StatusOK, s.envelope)
 	case r.Method == http.MethodPost && r.URL.Path == batchesPath:

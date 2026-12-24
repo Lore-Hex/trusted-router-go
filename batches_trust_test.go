@@ -450,14 +450,15 @@ func (r *watchedRandom) Read(p []byte) (int, error) {
 }
 
 // A program can put its own code in place of rand.Reader. It does not run
-// either from the first fetch of the key's evidence until the batch is sent.
+// either from the moment the gateway is asked for the key until the batch is
+// sent.
 func TestNoRandomnessIsReadAfterTheKeyIsFetched(t *testing.T) {
 	w := newTrustedWorld(t)
 	before := rand.Reader
 	defer func() { rand.Reader = before }()
 	source := &watchedRandom{Reader: before, report: func() { t.Errorf("read at\n%s", debug.Stack()) }}
 	rand.Reader = source
-	w.network.onFetch = func(string) { source.watch.Store(true) }
+	w.s.onKey = func() { source.watch.Store(true) }
 	sent := false
 	w.s.onCreate = func([]byte) { sent = source.watch.Swap(false) }
 	if _, err := w.create(context.Background(), w.path("random.sealed.json")); err != nil {

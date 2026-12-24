@@ -414,22 +414,28 @@ a verified connection for sealed and unsealed creates.
 
 **What is signed, and what is not.** A job counts as accepted once something
 that the key's epoch signed for it has verified: its receipt, as a rule, and
-where none arrived its final summary or an answer. `Results` yields nothing
-before the signed summary and the whole set of answers have passed their
-checks. While a job runs, the `Status` and the `RequestCounts` that `Refresh`
-returns are the gateway's word: they are not signed, and you get them also
-where the receipt that came with them did not verify (`ReceiptReason` says
-why). Once the job has ended, `Status` is the checked summary's.
-`RequestCounts` is not signed then either; `Summary` has the signed counts.
+where none arrived its final summary or an answer. Before `Results` yields
+anything, the summary and the whole set of answers have passed checks 1 to 3:
+the signed summary is the one of this batch, there is exactly one answer to
+each request, and each answer's signature binds it to its place in this batch.
+Opening is check 4 and is made answer by answer, so an answer that does not
+open ends the loop after those before it. Where `Results` refuses the set, a
+summary or an answer that did verify still counts, and the job file says that
+the job was accepted.
 
-**Save finished results before the deadline.** `Results` checks the summary
-and every answer before yielding results in request order. The 28-day read
-window starts at `ended_at` in the signed final summary. At or after the
-cutoff, the gateway returns `410 batch_expired` while the summary is present.
-Once the summary is gone, neither status nor results are guaranteed. Each
-stored object becomes eligible for removal 30 days after its own write.
-Removal time can vary. The preview serves complete results only and has no
-owner deletion operation.
+While a job runs, the `Status` and the `RequestCounts` that `Refresh` returns
+are the gateway's word: they are not signed, and you get them also where the
+receipt that came with them did not verify (`ReceiptReason` says why). Once the
+job has ended, `Status` is the checked summary's. `RequestCounts` is not signed
+then either; `Summary` has the signed counts.
+
+**Save finished results before the deadline.** `Results` yields the answers in
+request order. The 28-day read window starts at `ended_at` in the signed final
+summary. At or after the cutoff, the gateway returns `410 batch_expired` while
+the summary is present. Once the summary is gone, neither status nor results are
+guaranteed. Each stored object becomes eligible for removal 30 days after its
+own write. Removal time can vary. The preview serves complete results only and
+has no owner deletion operation.
 
 **If you receive `410 sealing_key_lost`**, keep the job file and any saved
 body private. As the owner, contact support with the batch ID to request
@@ -514,11 +520,15 @@ The `GET /sealing-key` goes through `Options.HTTPClient`, as the client's other
 calls do, and through the proxy which that client uses. The SDK gives it no
 credential: not your API key, no cookie, no `Authorization`,
 `Proxy-Authorization` or `X-Api-Key` from your default headers, and not the user
-and password of a base URL that has them. Your other default headers go with it,
-and a `RoundTripper` that you supply runs after the SDK and can still change the
-request.
+and password of a base URL that has them. It leaves out
+`X-TrustedRouter-Workspace`, `Idempotency-Key` and `X-TR-Client` too, and sets
+`User-Agent` and `Accept-Encoding` itself. Your other default headers go with
+the request. A `RoundTripper` that you supply runs after the SDK and can still
+change it.
 
-The context you pass to `Create` ends every one of these waits.
+The context you pass to `Create` ends every wait of the SDK's own. The SDK also
+hands it to a transport that you supply, with the request; that transport, and
+the response body it returns, have to heed it.
 
 When a check does not pass, or cannot be made, `Create` returns a
 `SealedBatchError` of the kind `SealedErrorSealingKey`, whose `Step` and
