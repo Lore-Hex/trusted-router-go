@@ -29,13 +29,14 @@ const vectorDir = "../../testdata/sealed-batches"
 
 // knownVectorFiles are the files of the directory: those a test here reads,
 // those the SDK checks in batches_vectors_test.go (the three step 4
-// files, partial_read and replies_as_received), and those notRunVectorFiles
-// names with the reason.
+// files, the gateway's Pool jobs, partial_read and replies_as_received), and
+// those notRunVectorFiles names with the reason.
 var knownVectorFiles = []string{
 	"README.md",
 	"answers.json",
 	"deletion-marker.json",
 	"epochs.json",
+	"gateway/pool-job.json",
 	"header-and-id.json",
 	"job-file.json",
 	"primitives/hpke-pq.json",

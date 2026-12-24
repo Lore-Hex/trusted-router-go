@@ -761,7 +761,7 @@ func (s *standIn) handle(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, s.runningRead(job, nil))
 		}
 	default:
-		writeJSON(w, http.StatusNotFound, errorBody("unknown_route", nil))
+		writeJSON(w, http.StatusNotFound, errorBody("not_found", nil))
 	}
 }
 

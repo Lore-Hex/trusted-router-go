@@ -58,14 +58,15 @@ verifies it, and change the digest here and in `verify_test.go`.
 This is a module of its own in the SDK's repository, with its own tags. The two
 meet in the SDK's package `internal/sigstorelink`.
 
-1. Tag the SDK first, `vX.Y.Z`, with everything of `internal/` that this module
-   uses, and push that tag.
-2. In `sealed/go.mod` require that version of the SDK, run `go mod tidy` in
-   `sealed/`, and commit. The `replace` line stays: it is for work in this
-   repository, and a program that depends on this module does not see it.
-3. Tag that commit `sealed/vX.Y.Z` and push the tag. Then try it from outside
-   the repository: `go get github.com/Lore-Hex/trusted-router-go/sealed@vX.Y.Z`
-   in an empty module that imports it.
+1. In one commit, set the SDK's new version in `version.go`, require it in
+   `sealed/go.mod`, and run `go mod tidy` in `sealed/`. With the `replace` line
+   this works before the version has a tag. The line stays: it is for work in
+   this repository, and a program that depends on this module does not see it.
+2. Tag that commit `vX.Y.Z` and push the tag. Then tag it `sealed/vX.Y.Z` and
+   push that one.
+3. Try it from outside the repository:
+   `go get github.com/Lore-Hex/trusted-router-go/sealed@vX.Y.Z` in an empty
+   module that imports it.
 
 A program can have a newer SDK than this module asks for. So a change of
 `internal/sigstorelink` has to keep what an older version of this module calls.

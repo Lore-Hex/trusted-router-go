@@ -273,10 +273,12 @@ mutate a request after the SDK's final header scrub.
 ## Python `batches.py` (sealed batches, a preview)
 
 This preview covers managed encrypted batches for the gateway's four batch
-endpoints. Finished results are readable for 28 days from `ended_at`. Partial
+endpoints, and sealed Pool orders on all of them but `/v1/embeddings`. Finished
+results are readable for 28 days from `ended_at`, or 25 for a Pool order. Partial
 reads and deletion methods remain in the SDKs for compatibility and are
-unavailable in this preview. The job file uses the shared test vectors.
-Cross-SDK checks are still pending.
+unavailable in this preview. The job file uses the shared test vectors, and both
+clients read two Pool jobs that the gateway's own code made. Cross-SDK checks are
+still pending.
 
 The six checks of the sealing key and the final decision to seal follow the
 Python client. Every case of the shared vectors ends in both with the same step
@@ -286,7 +288,7 @@ covers may be refused with another reason.
 | Python symbol | Go symbol | Notes |
 | --- | --- | --- |
 | `client.batches` | `Client.Batches` | A method returning `*Batches`. |
-| `Batches.create(endpoint=, model=, requests=, job_file=, ...)` | `Batches.Create` with `SealedBatchRequest` | `keep_custom_ids=False` is `OmitCustomIDs`; `replaces=` is `Replaces`; `timeout=` is `Timeout`. |
+| `Batches.create(endpoint=, model=, requests=, job_file=, ...)` | `Batches.Create` with `SealedBatchRequest` | `keep_custom_ids=False` is `OmitCustomIDs`; `replaces=` is `Replaces`; `timeout=` is `Timeout`. `pool=` is `Pool`, of the type `BatchPoolTerms`: an empty `OnDeadline` or `MinPrivacy` is left out, where Python refuses an empty term. |
 | `Batches.create(job_file=)` alone | `Batches.Resend` | Sends the stored body again; a call of its own in Go. |
 | `Batches.open` | `Batches.Open` | No network. |
 | `Batches.create_unsealed`, `retrieve_unsealed`, `delete_unsealed` | `Batches.CreateUnsealed`, `RetrieveUnsealed`, `DeleteUnsealed` | Return the batch object as `map[string]any`. |
@@ -295,7 +297,7 @@ covers may be refused with another reason.
 | `SealedBatchJob.state` | `SealedBatchJob.State` | Reads the job file. |
 | `SealedBatchStatus`, `SealedBatchSummary`, `ReplacedBatch`, `SealedBatchResult` | Same names | Go fields; `response` and `error` are `json.RawMessage`. |
 | `ExternalResultKey` | `ExternalResultKey`, `NewExternalResultKey` | Go takes a `crypto/hpke` private key (for example over a hardware key through `hpke.NewDHKEMPrivateKey`). |
-| `SealedBatchError` and its subclasses | `SealedBatchError` | One type: `Kind` (sealing_key, job_file, request, check, create, read) and `Outcome` in place of the classes; `Step`, `Check`, `Index`, `RefusalReason`, `Rule`, `DetailMessage`, `ProofOfAcceptance` and `Replaced` as fields. |
+| `SealedBatchError` and its subclasses | `SealedBatchError` | One type: `Kind` (sealing_key, job_file, request, check, create, read) and `Outcome` in place of the classes; `Param`, `Step`, `Check`, `Index`, `RefusalReason`, `Rule`, `DetailMessage`, `ProofOfAcceptance` and `Replaced` as fields. Both name only the codes that they know, and call any other `unknown_code`. Go knows Python's and the gateway's general ones (`rate_limit_exceeded`, say). |
 | `SealingKeyError` (`step`, `reason`) | `SealedBatchError` of the kind `sealing_key` | The same steps and reasons, but for the differences named here. Go adds `canceled` and `timeout`, for a check that its caller's context ended. |
 | The `trustedrouter[sealed]` extra (`sigstore`) | The module `github.com/Lore-Hex/trusted-router-go/sealed`, imported for its effect | `sigstore_missing` without it, before any fetch. `sigstore-python` and `sigstore-go` are the verifiers. |
 | The trust client's certificate authorities: `certifi` | The operating system's | Neither takes any from the environment. |

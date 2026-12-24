@@ -244,17 +244,69 @@ func (r *sealedRuntime) exchange(ctx context.Context, method, path string, heade
 	return &sealedReply{status: resp.StatusCode, header: resp.Header.Clone(), body: data}, nil
 }
 
-// code is error.code of an answer within limit bytes, or "".
+// Nobody signs the code or the status of an answer, so an error repeats only
+// those that the SDK knows. sealedCodes are the codes: the batch routes' own,
+// and after them the gateway's general ones. Any other code is sealedUnknownCode
+// in an error.
+var sealedCodes = []string{
+	"bad_request", "batch_creates_closed", "batch_deleted", "batch_expired", "batch_format_newer", "batch_format_old",
+	"batch_id_conflict", "batch_not_finished", "batch_route_unavailable", "batch_state_invalid", "batch_too_large",
+	"invalid_api_key", "not_found", "pool_rule_refused", "pool_unavailable", "result_key_unusable", "sealed_header_required",
+	"sealed_model_unavailable", "sealed_pool_unavailable", "sealed_request_invalid", "sealed_request_rejected",
+	"sealing_key_expired", "sealing_key_lost", "sealing_key_unavailable", "sealing_key_unknown", "unsupported_endpoint",
+
+	"auth_cached_reject", "auth_rate_limited", "batch_unavailable", "control_plane_unavailable", "forbidden",
+	"insufficient_scope", "internal_error", "invalid_json", "invalid_request", "rate_limit_exceeded",
+	"request_body_too_large", "request_failed", "request_headers_too_large", "request_read_failed", "service_unavailable",
+	"unauthorized", "upstream_error", "upstream_timeout",
+}
+
+const sealedUnknownCode = "unknown_code"
+
+// sealedStatuses are the statuses of a batch that an error can name.
+var sealedStatuses = []string{
+	"validating", "in_progress", "finalizing", "completed", "failed", "expired", "cancelling", "cancelled",
+}
+
+// namedStatus is a batch's unsigned status as an error tells it: "unknown" when
+// there is none, or one that is not in sealedStatuses.
+func namedStatus(status string) string {
+	if slices.Contains(sealedStatuses, status) {
+		return status
+	}
+	return "unknown"
+}
+
+// code is error.code of an answer within limit bytes: "" when the answer gives
+// none, and sealedUnknownCode for one that is not in sealedCodes.
 func (reply *sealedReply) code(limit int) string {
 	document, err := sealedfmt.ReadAnswer(reply.body, limit)
 	if err != nil {
 		return ""
 	}
-	code, _ := sealedfmt.ErrorCode(document)
-	return batchLabel(code)
+	code, given := sealedfmt.ErrorCode(document)
+	if given && !slices.Contains(sealedCodes, code) {
+		return sealedUnknownCode
+	}
+	return code
 }
 
-// Only short printable labels from unchecked replies enter messages.
+// param is error.param of an answer within limit bytes when it names something
+// that the caller gave a create, or "".
+func (reply *sealedReply) param(limit int) string {
+	document, err := sealedfmt.ReadAnswer(reply.body, limit)
+	if err != nil {
+		return ""
+	}
+	param, _ := sealedfmt.ErrorParam(document)
+	if _, named := sealedPoolTakes(param); !named {
+		return ""
+	}
+	return param
+}
+
+// batchLabel is what SealedBatchStatus.Status shows of an unsigned status: a
+// short printable label, or nothing. An error says less: see namedStatus.
 func batchLabel(value string) string {
 	if len(value) > 128 {
 		return ""
@@ -282,10 +334,14 @@ func describe(reply *sealedReply) string {
 	if reply == nil {
 		return "no answer"
 	}
-	if code := reply.code(maxSealedAnswerBytes); code != "" {
+	switch code := reply.code(maxSealedAnswerBytes); code {
+	case "":
+		return strconv.Itoa(reply.status)
+	case sealedUnknownCode:
+		return strconv.Itoa(reply.status) + " with a code that this SDK does not name"
+	default:
 		return strconv.Itoa(reply.status) + " " + code
 	}
-	return strconv.Itoa(reply.status)
 }
 
 // notSent reports a refusal by this SDK before anything was sent: the
@@ -890,7 +946,7 @@ func (r *sealedRuntime) resend(ctx context.Context, path string, external *Exter
 			return nil, createError(SealedOutcomeUncertain, "body_missing", "the stored body is missing and the check for acceptance was stopped", path, 0, cause)
 		}
 		return nil, createError(SealedOutcomeUncertain, "body_missing",
-			"the stored body is gone, so the create cannot be sent again; a read of the batch by its id found nothing that the epoch signed. The batch may exist all the same", path, 0, nil)
+			"the stored body is gone, so the create cannot be sent again; a read of the batch by its id found nothing that the epoch signed. The batch may exist all the same: Open and Refresh the job to see what the gateway says of it", path, 0, nil)
 	}
 	job, err = r.send(ctx, path, job, body, r.now().Add(timeout), external, false)
 	if err != nil {
@@ -998,19 +1054,22 @@ type createOutcome struct {
 	kind       string
 	reason     string
 	detail     string
+	param      string
 	receipt    []byte
 	refusal    []byte
 	retryAfter *float64
 }
 
 const (
-	outcomeAccepted  = "accepted"
-	outcomeRefused   = "refused"
-	outcomeRejected  = "rejected"
-	outcomeNotTaken  = "not_taken"
-	outcomeStopped   = "stopped"
-	outcomeGone      = "gone"
-	outcomeUncertain = "uncertain"
+	outcomeAccepted        = "accepted"
+	outcomeRefused         = "refused"
+	outcomeRejected        = "rejected"
+	outcomeNotTaken        = "not_taken"
+	outcomePoolNotTaken    = "pool_not_taken"
+	outcomePoolTermRefused = "pool_term_refused"
+	outcomeStopped         = "stopped"
+	outcomeGone            = "gone"
+	outcomeUncertain       = "uncertain"
 )
 
 // unknownFieldSeal reports today's answer to a field the gateway does not
@@ -1072,7 +1131,21 @@ func classifyCreate(reply *sealedReply, view batchView) createOutcome {
 		if code != "sealed_request_invalid" && unknownFieldSeal(reply) {
 			return createOutcome{kind: outcomeNotTaken, reason: "sealed_batches_not_taken"}
 		}
-		return createOutcome{kind: outcomeStopped, reason: orWord(code, "bad_request"), detail: describe(reply)}
+		outcome := createOutcome{kind: outcomeStopped, reason: orWord(code, "bad_request"), detail: describe(reply),
+			param: reply.param(sealedfmt.MaxRejectedAnswerBytes)}
+		if outcome.param != "" {
+			outcome.detail += ", param " + outcome.param
+		}
+		if outcome.param != "" && sealedfmt.IsPoolBatch(view.batch.ID) {
+			// Only the error of a Pool order says what to do about one.
+			switch {
+			case outcome.param != "pool":
+				outcome.kind = outcomePoolTermRefused
+			case code == "sealed_pool_unavailable":
+				outcome.kind = outcomePoolNotTaken
+			}
+		}
+		return outcome
 	case status == http.StatusGone:
 		return createOutcome{kind: outcomeGone, reason: orWord(reply.code(maxSealedAnswerBytes), "gone"), detail: describe(reply)}
 	case status == http.StatusTooManyRequests || status >= 500:
@@ -1147,8 +1220,19 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 			return jobFile{}, rejected(reply, view, job, path, external)
 		case outcomeNotTaken:
 			return jobFile{}, notTaken(path, fresh && attempt == 1)
+		case outcomePoolNotTaken, outcomePoolTermRefused:
+			// What another call recorded meanwhile shows a sending of this
+			// body: its acceptance settles it, and a refusal does not.
+			current, err := currentJob(path, job.BatchID)
+			if err != nil || current.State == SealedStateAccepted {
+				return current, err
+			}
+			if outcome.kind == outcomePoolTermRefused {
+				return jobFile{}, stopped(outcome, reply, path, view.batch.ID)
+			}
+			return jobFile{}, poolNotTaken(outcome, path, fresh && attempt == 1 && current.State == SealedStateSealed)
 		case outcomeStopped, outcomeGone:
-			return jobFile{}, stopped(outcome, reply, path)
+			return jobFile{}, stopped(outcome, reply, path, view.batch.ID)
 		}
 		wait := pauseFor(outcome.retryAfter, pause)
 		pause = min(pause*2, sealedLastPause)
@@ -1178,28 +1262,87 @@ func notTaken(path string, firstSending bool) error {
 		path, http.StatusBadRequest, nil)
 }
 
+// poolNotTaken: an instance takes no sealed Pool orders from this account now.
+// It says so to a repeated create too, also when the order exists, since a
+// gateway that stops taking such creates goes on with the orders it has. So
+// after an earlier sending nothing is settled, and a read may tell more: how
+// the order stands, or that the time for reading it is over. This call knows
+// its own attempts and what the job file records, where another sending of the
+// body shows only once something signed has come back for it.
+func poolNotTaken(outcome createOutcome, path string, firstSending bool) error {
+	kind := SealedOutcomeUncertain
+	message := "an instance of the gateway takes no sealed Pool orders from this account now (" + outcome.detail + "). " +
+		"This body may have been sent before, and an earlier sending may have been accepted: " +
+		"Open and Refresh the job first, once no other call is working on its job file. " + sealedMayExist
+	if firstSending {
+		kind = SealedOutcomeStopped
+		message = "the gateway takes no sealed Pool orders from this account now (" + outcome.detail + "). " +
+			"It did not take this sending of the body, and the SDK does not seal again by itself. " +
+			"If anything else may have sent the same body (another call with this job file, or a RoundTripper of your HTTP client that sends a request again), an order may exist: " +
+			"Open and Refresh the job first, once no other call is working on its job file. The job file and the stored body are kept. " +
+			"As long as no acceptance is known, Resend can send the same bytes again once the gateway takes sealed Pool orders. " +
+			"The answer is not signed, so it proves nothing about the batch."
+	}
+	e := createError(kind, outcome.reason, message, path, http.StatusBadRequest, nil)
+	e.Param = outcome.param
+	return e
+}
+
 const sealedKeyLostMessage = "The gateway reports that the sealing key was lost before the batch finished. " +
 	"Keep the job file and any saved body private. As the owner, contact support with the " +
 	"batch ID to request a refund of all charges for this job. If you still need results " +
 	"after confirming the loss, submit a new batch with a new job file. " +
 	"The SDK will not resubmit automatically."
 
-const sealedExpiredMessage = "The 28-day read window from ended_at has closed. The gateway no longer serves " +
-	"the results. Keep the job file and any results you saved."
+// sealedExpiredMessage is what 410 batch_expired says of a batch, by its
+// kind: a Pool order can be read for 25 days, the other sealed batches for 28.
+func sealedExpiredMessage(batchID string) string {
+	days := "28"
+	if sealedfmt.IsPoolBatch(batchID) {
+		days = "25"
+	}
+	return "The " + days + "-day read window from ended_at has closed. The gateway no longer serves " +
+		"the results. Keep the job file and any results you saved."
+}
+
+// sealedPoolTakes is what the model or a term of a sealed Pool order may be,
+// by the param of the answer that refuses one. named reports that param is
+// something that the caller gave a create: errors name nothing else. "pool" is
+// the block as a whole, or whether such orders are taken at all.
+func sealedPoolTakes(param string) (rule string, named bool) {
+	switch param {
+	case "model":
+		return `A Pool order takes a grade as its Model: "advanced", "professional" or "efficient", with or without "trustedrouter/" in front. `, true
+	case "pool":
+		return "", true
+	case "pool.max_price":
+		return `A Pool order takes as MaxPrice a percentage from "0.01%" to "10000%", with at most two decimal places ("85%", say). `, true
+	case "pool.finish_within":
+		return `A sealed Pool order takes a FinishWithin from 60 seconds to three days, as a whole number with s, m, h or d ("4h", say), and not "instant". `, true
+	case "pool.on_deadline":
+		return `A sealed Pool order needs OnDeadline "cancel". Left empty, it means "spot", which a sealed order cannot have. `, true
+	case "pool.min_privacy":
+		return `A sealed Pool order takes "confidential" as MinPrivacy, or none. `, true
+	}
+	return "", false
+}
+
+const sealedPoolTerms = "The model and the terms are part of what was sealed: to change one, create a new batch with a new job file."
 
 // stopped: the gateway said no, and sending the same body again would not
 // help now. After an answer about a key, an access, a route or a size limit
 // on the way, the same bytes may go through later.
-func stopped(outcome createOutcome, reply *sealedReply, path string) error {
+func stopped(outcome createOutcome, reply *sealedReply, path, batchID string) error {
 	status := statusOf(reply)
 	hint := ""
-	if status == http.StatusGone {
-		switch outcome.reason {
-		case "sealing_key_lost":
-			hint = " " + sealedKeyLostMessage
-		case "batch_expired":
-			hint = " " + sealedExpiredMessage
-		}
+	switch {
+	case status == http.StatusGone && outcome.reason == "sealing_key_lost":
+		hint = " " + sealedKeyLostMessage
+	case status == http.StatusGone && outcome.reason == "batch_expired":
+		hint = " " + sealedExpiredMessage(batchID)
+	case outcome.kind == outcomePoolTermRefused:
+		rule, _ := sealedPoolTakes(outcome.param)
+		hint = " " + rule + sealedPoolTerms
 	}
 	again := "sending the same body again would not help, and the SDK does not seal again by itself."
 	switch status {
@@ -1214,7 +1357,9 @@ func stopped(outcome createOutcome, reply *sealedReply, path string) error {
 	if outcome.kind == outcomeGone {
 		kind = SealedOutcomeGone
 	}
-	return createError(kind, outcome.reason, "the gateway said no ("+outcome.detail+"); "+again+hint+" The answer is not signed, so it proves nothing about the batch.", path, status, nil)
+	e := createError(kind, outcome.reason, "the gateway said no ("+outcome.detail+"); "+again+hint+" The answer is not signed, so it proves nothing about the batch.", path, status, nil)
+	e.Param = outcome.param
+	return e
 }
 
 // rejected: the gateway found a request not valid. The detail is shown only
@@ -1339,7 +1484,7 @@ func gone(reply *sealedReply, job jobFile) error {
 	case reply.status == http.StatusGone && code == "batch_deleted":
 		return readError(SealedOutcomeDeleted, code, "the batch was deleted; its answers are gone", reply.status, nil)
 	case reply.status == http.StatusGone && code == "batch_expired":
-		return readError(SealedOutcomeExpired, code, sealedExpiredMessage, reply.status, nil)
+		return readError(SealedOutcomeExpired, code, sealedExpiredMessage(job.BatchID), reply.status, nil)
 	case reply.status == http.StatusGone && code == "sealing_key_lost":
 		return readError(SealedOutcomeKeyLost, code, sealedKeyLostMessage, reply.status, nil)
 	case reply.status == http.StatusNotFound && job.State == SealedStateAccepted:
@@ -1646,7 +1791,7 @@ func (r *sealedRuntime) wait(ctx context.Context, path, expectedID string, timeo
 		delay := max(pause, status.RetryAfter)
 		pause = min(pause*3/2, sealedWaitLastPause)
 		if r.now().Add(delay).After(deadline) {
-			return nil, stop(readError(SealedOutcomeTimeout, "timeout", "the job had not ended when the time allowed was over (its status was "+orWord(status.Status, "unknown")+")", 0, nil))
+			return nil, stop(readError(SealedOutcomeTimeout, "timeout", "the job had not ended when the time allowed was over (its status was "+namedStatus(status.Status)+")", 0, nil))
 		}
 		if err := r.sleep(ctx, delay); err != nil {
 			return nil, stop(readError(SealedOutcomeTimeout, stoppedReason(err, ""), "the wait was stopped", 0, err))
@@ -1824,14 +1969,11 @@ func (r *sealedRuntime) checkedAnswers(ctx context.Context, path, expectedID str
 		return view, key, nil, nil
 	}
 	if !ended {
-		status := "unknown"
+		var status string
 		if raw := document["status"]; len(raw) > 0 && raw[0] == '"' {
-			var value string
-			if json.Unmarshal(raw, &value) == nil && value != "" {
-				status = batchLabel(value)
-			}
+			_ = json.Unmarshal(raw, &status) //nolint:errcheck,gosec // G104: a JSON string as read; an empty status is none.
 		}
-		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(status)+"); its answers are served once it has", 0, nil)
+		return batchView{}, nil, nil, readError(SealedOutcomeNotFinished, "not_finished", "the job has not ended (its status is "+strconv.Quote(namedStatus(status))+"); its answers are served once it has", 0, nil)
 	}
 	var set sealedfmt.CheckedSet
 	summary, answers, err := sealedfmt.FinishedParts(document)

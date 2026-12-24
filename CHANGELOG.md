@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0
+
+- Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on
+  `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, with a grade as the
+  model. For now a sealed order takes a `FinishWithin` from 60 seconds to three
+  days, `OnDeadline` `"cancel"`, which has to be given, and confidential
+  providers only. Its results can be read for 25 days after `ended_at`, those of
+  the other sealed batches for 28. The README says how such an order ends, what
+  it costs and what stays visible. When the gateway does not take the model or a
+  term, the error names it in the new `Param` and says what it may be. When the
+  gateway takes no sealed Pool orders from the account now, that is no word on an
+  earlier sending of the same body, and the error says so.
+- The errors that report `410 batch_expired` for a Pool order say that reading
+  ends 25 days after `ended_at`. They said 28, which is right for the other
+  sealed batches.
+- An error of a sealed batch names only the codes and the statuses that the SDK
+  knows, because nobody signs them. Where its `Reason` is the code of an answer,
+  any other code is `unknown_code`; any other status is "unknown".
+- The shared vectors have two Pool jobs that the gateway's own code made.
+
 ## 0.8.0
 
 - Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.

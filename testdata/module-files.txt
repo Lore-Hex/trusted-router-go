@@ -22,6 +22,7 @@ batches_jobfile_test.go
 batches_lock_other.go
 batches_lock_unix.go
 batches_lock_unix_test.go
+batches_pool_test.go
 batches_recovery_test.go
 batches_sealed.go
 batches_sealed_test.go
@@ -185,6 +186,7 @@ testdata/sealed-batches/README.md
 testdata/sealed-batches/answers.json
 testdata/sealed-batches/deletion-marker.json
 testdata/sealed-batches/epochs.json
+testdata/sealed-batches/gateway/pool-job.json
 testdata/sealed-batches/header-and-id.json
 testdata/sealed-batches/job-file.json
 testdata/sealed-batches/primitives/hpke-pq.json

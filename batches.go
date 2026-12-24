@@ -55,8 +55,9 @@ const (
 var ErrSealedBatchesUnavailable = errors.New("trustedrouter: sealed batches need Go 1.26 or later (crypto/hpke); this build cannot seal or open them. CreateUnsealed makes an unsealed batch")
 
 // Batches is the batch API: sealed by default (a preview), unsealed with
-// CreateUnsealed. The preview covers managed jobs for the gateway's four batch
-// endpoints.
+// CreateUnsealed. The preview covers the gateway's four batch endpoints, and
+// sealed Pool orders (SealedBatchRequest.Pool) on all of them but
+// /v1/embeddings.
 //
 // A sealed batch is encrypted on this machine, request by request, to the
 // gateway's sealing key. The checks that Create makes before it seals establish
@@ -101,16 +102,21 @@ type BatchRequest struct {
 	Body any `json:"body"`
 }
 
-// BatchPoolTerms are the terms of an unsealed Pool batch. The encrypted
-// batch preview is limited to managed jobs.
+// BatchPoolTerms are the terms of a Pool batch, an order in TrustedRouter's
+// Pool. They are sent as they are given. For now the gateway takes less for a
+// sealed order than for an unsealed one: each field says what.
 type BatchPoolTerms struct {
 	// MaxPrice is the price limit, for example "50%".
 	MaxPrice string `json:"max_price"`
 	// FinishWithin is the order's lifetime, for example "2d" or "instant".
+	// For a sealed order it is from 60 seconds to three days, and not
+	// "instant".
 	FinishWithin string `json:"finish_within"`
-	// OnDeadline is what happens at the deadline; empty means "spot".
+	// OnDeadline is what happens at the deadline; empty means "spot". A sealed
+	// order cannot have that: its OnDeadline has to be given, as "cancel".
 	OnDeadline string `json:"on_deadline,omitempty"`
-	// MinPrivacy is the least privacy accepted; empty means "confidential".
+	// MinPrivacy is the least privacy accepted; empty means "confidential". A
+	// sealed order takes nothing else.
 	MinPrivacy string `json:"min_privacy,omitempty"`
 }
 
@@ -128,7 +134,12 @@ type SealedBatchRequest struct {
 	// Neither may exist yet. The job file holds the result key's private
 	// seed in the clear: keep it where your secrets live.
 	JobFile string
-	// Pool must be nil for the managed encrypted batch preview.
+	// Pool makes the batch an order in the Pool; nil for a managed batch. The
+	// Model of an order is a grade ("professional", say), and its Endpoint is
+	// any of the four but "/v1/embeddings". BatchPoolTerms says which terms a
+	// sealed order can have. Terms without a valid form are refused before
+	// anything is sealed or sent. A term that the gateway does not take ends
+	// Create with the outcome SealedOutcomeStopped, and Param names it.
 	Pool *BatchPoolTerms
 	// OmitCustomIDs leaves the list of custom ids, the one piece of request
 	// content the job file holds, out of it.
@@ -246,7 +257,7 @@ type SealedBatchSummary struct {
 	// Completed and Failed count the answers by their states.
 	Completed, Failed int64
 	// CreatedAt, FinalizedAt and EndedAt are Unix times. EndedAt starts
-	// the 28-day read window for finished results.
+	// the read window for finished results: 28 days, or 25 for a Pool order.
 	CreatedAt, FinalizedAt, EndedAt int64
 	// Usage is what the job used.
 	Usage SealedBatchUsage
@@ -256,7 +267,9 @@ type SealedBatchSummary struct {
 type SealedBatchUsage struct {
 	// PromptTokens and CompletionTokens are the job's token totals.
 	PromptTokens, CompletionTokens int64
-	// CostMicrodollars is the job's cost.
+	// CostMicrodollars is the job's cost. For a Pool order it is what the job
+	// had recorded as settled: the charge is higher in the rare case that the
+	// confirmation of a settlement never reached the job.
 	CostMicrodollars int64
 	// IsBYOK reports that the job ran on the customer's own provider keys.
 	IsBYOK bool
@@ -341,8 +354,9 @@ const (
 	SealedOutcomeNotTaken = "not_taken"
 	// SealedOutcomeGone reports HTTP 410 on create. See Reason for the code.
 	SealedOutcomeGone = "gone"
-	// SealedOutcomeStopped: the gateway said no, and sending again would
-	// not help.
+	// SealedOutcomeStopped: the gateway said no, and the SDK does not send
+	// again by itself. The message says whether the same bytes can go later,
+	// once something is put right.
 	SealedOutcomeStopped = "stopped"
 )
 
@@ -350,7 +364,9 @@ const (
 const (
 	// SealedOutcomeDeleted is retained for compatibility with batch_deleted.
 	SealedOutcomeDeleted = "deleted"
-	// SealedOutcomeExpired means the 28-day read window from ended_at has closed.
+	// SealedOutcomeExpired means that the time for reading is over: it ends
+	// 28 days after ended_at, or 25 for a Pool order. The status "expired"
+	// says how a job ended, and does not by itself end the time for reading.
 	SealedOutcomeExpired = "expired"
 	// SealedOutcomeKeyLost means the gateway reported a lost sealing key.
 	// Keep the local files private and contact support with the batch ID for a refund.
@@ -387,8 +403,14 @@ type SealedBatchError struct {
 	// Outcome is, for a create or a read, one of the SealedOutcome
 	// constants.
 	Outcome string
-	// Reason is a short stable word for the rule or the answer.
+	// Reason is a short stable word for the rule or the answer. Where it is the
+	// code that the gateway gave, it is one that the SDK knows, or
+	// "unknown_code" for any other.
 	Reason string
+	// Param is, for a create that the gateway said no to, what the answer was
+	// about, when it named the "model", the "pool" or one of its terms
+	// ("pool.on_deadline", say).
+	Param string
 	// Message says what happened, in plain words.
 	Message string
 	// StatusCode is the HTTP status of the answer concerned, 0 when none.
@@ -448,6 +470,14 @@ func (e *SealedBatchError) Unwrap() error {
 // known is sent again, the same bytes, for up to req.Timeout; it is never
 // sealed again by itself. Unless every check of the sealing key passes, nothing
 // is sealed, written or sent. The program needs the module that Batches names.
+//
+// With req.Pool the batch is an order in the Pool. Create checks neither the
+// credit for it nor the key's spend limits. If the gateway records a refusal
+// (for too little credit, say, or for the key's total limit), the job ends as
+// failed. If it first records that the time to place the order is over (one
+// hour from the create, or FinishWithin if that is shorter), the job ends as
+// expired. A daily, weekly or monthly limit usually ends it that way too, and
+// then no error names a limit. None of this costs anything.
 func (b *Batches) Create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
 	return sealedCreate(ctx, b, req)
 }
@@ -479,7 +509,14 @@ func (j *SealedBatchJob) Refresh(ctx context.Context, opts *SealedReadOptions) (
 }
 
 // Wait reads the job until it has ended, with the pauses the gateway
-// suggests, for at most timeout, which has to be positive.
+// suggests, for at most timeout, which has to be positive. A job that ended as
+// expired or failed is returned like one that completed: what became of each
+// request is in its answer.
+//
+// A Pool order runs for at most its FinishWithin and 25 hours, counted from
+// the create. The summary normally comes right after the order's end, and later
+// if the gateway was interrupted. When timeout is over first, call Wait again
+// on the same job.
 func (j *SealedBatchJob) Wait(ctx context.Context, timeout time.Duration) (*SealedBatchStatus, error) {
 	return sealedWait(ctx, j, timeout)
 }
