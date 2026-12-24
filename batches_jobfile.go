@@ -350,24 +350,26 @@ func sameJobFile(a, b jobFile) bool {
 		(a.CustomIDs == nil) == (b.CustomIDs == nil)
 }
 
-// temporaryName is a name beside path for a file being written: hidden, and
-// random, so that two writers never share one.
-func temporaryName(path string) (string, error) {
+// newSuffix is the random part of the temporary names of one writer, so that
+// two writers never share one.
+func newSuffix() (string, error) {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+hex.EncodeToString(suffix[:])+".tmp"), nil
+	return hex.EncodeToString(suffix[:]), nil
+}
+
+// temporaryName is a hidden name beside path for a file being written.
+func temporaryName(path, suffix string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+suffix+".tmp")
 }
 
 // writeTemporary writes a file under a temporary name beside path, readable
 // and writable by its owner only, through fill, and syncs it. If fill or the
 // write fails, nothing is left.
-func writeTemporary(path string, fill func(w io.Writer) error) (string, error) {
-	temporary, err := temporaryName(path)
-	if err != nil {
-		return "", err
-	}
+func writeTemporary(path, suffix string, fill func(w io.Writer) error) (string, error) {
+	temporary := temporaryName(path, suffix)
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, jobFileMode) //nolint:gosec // G304: a fresh name beside the caller's job file.
 	if err != nil {
 		return "", err
@@ -432,10 +434,10 @@ func giveName(temporary, path string) error {
 }
 
 // writeNewFile writes a file that must not exist yet: under a temporary
-// name, synced, then given its name, which fails if anything is there. If
-// anything fails, nothing is left at either name.
-func writeNewFile(path string, fill func(w io.Writer) error) error {
-	temporary, err := writeTemporary(path, fill)
+// name with suffix, synced, then given its name, which fails if anything is
+// there. If anything fails, nothing is left at either name.
+func writeNewFile(path, suffix string, fill func(w io.Writer) error) error {
+	temporary, err := writeTemporary(path, suffix, fill)
 	if err != nil {
 		return err
 	}
@@ -450,7 +452,11 @@ func writeNewFile(path string, fill func(w io.Writer) error) error {
 // writeReplacingFile writes a file in place of the one at path, at once: a
 // reader sees the old bytes or the new ones.
 func writeReplacingFile(path string, data []byte) error {
-	temporary, err := writeTemporary(path, func(w io.Writer) error {
+	suffix, err := newSuffix()
+	if err != nil {
+		return err
+	}
+	temporary, err := writeTemporary(path, suffix, func(w io.Writer) error {
 		_, err := w.Write(data)
 		return err
 	})

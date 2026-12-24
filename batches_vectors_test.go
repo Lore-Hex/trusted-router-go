@@ -7,16 +7,13 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/hpke"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Lore-Hex/trusted-router-go/internal/sealedfmt"
 )
@@ -306,104 +303,6 @@ func TestCreateReplyVectors(t *testing.T) {
 				}
 			default:
 				t.Fatal("unknown reply kind")
-			}
-		})
-	}
-}
-
-// The preview refuses to seal before the verifier is available. Check that
-// every envelope gets that refusal, even one that the test issuer signed.
-// Match the saved evidence independently to the shared offline example.
-func TestPreviewDocumentVectors(t *testing.T) {
-	var file struct {
-		Set    string `json:"set"`
-		About  string `json:"about"`
-		Now    int64  `json:"now"`
-		Policy struct {
-			Audience     string   `json:"audience"`
-			Kind         string   `json:"att_kind"`
-			Issuer       string   `json:"issuer"`
-			Project      string   `json:"project_number"`
-			Account      string   `json:"service_account"`
-			Models       []string `json:"hwmodels"`
-			Schema       string   `json:"custody_list_schema"`
-			Plane        string   `json:"custody_list_plane"`
-			Signer       string   `json:"custody_signer_identity"`
-			SignerIssuer string   `json:"custody_signer_issuer"`
-			MediaType    string   `json:"bundle_media_type"`
-			Margin       int64    `json:"seal_window_margin_seconds"`
-		} `json:"policy"`
-		JWKS  string `json:"jwks_json"`
-		Root  string `json:"trusted_root_json"`
-		Valid struct {
-			Answer   string `json:"answer_json"`
-			Document string `json:"document_json"`
-			Binding  string `json:"binding_hex"`
-			List     string `json:"custody_list_json"`
-			Bundle   string `json:"custody_bundle_json"`
-		} `json:"valid"`
-		Cases []struct {
-			Variant string `json:"variant"`
-			Answer  string `json:"answer_json"`
-			List    string `json:"custody_list_json"`
-			Bundle  string `json:"custody_bundle_json"`
-			Expect  struct {
-				Accepted   bool   `json:"accepted"`
-				Check      int    `json:"check"`
-				Rule       string `json:"rule"`
-				Reason     string `json:"reason"`
-				Epoch      string `json:"epoch_id"`
-				Digest     string `json:"image_digest"`
-				Issued     int64  `json:"list_issued_at"`
-				Integrated int64  `json:"integrated_time"`
-			} `json:"expect"`
-		} `json:"cases"`
-	}
-
-	readBatchVector(t, "sealing-document.json", &file)
-	if file.Set != "key document" || len(file.Cases) < 54 {
-		t.Fatal("missing envelope cases")
-	}
-	j := sharedJob(t, "x25519_sealed")
-	framed := binary.BigEndian.AppendUint32([]byte("trustedrouter-sealed-v1/sealing-key-document\x00"), uint32(len(file.Valid.Document)))
-	sum := sha256.Sum256(append(framed, file.Valid.Document...))
-	if !bytes.Equal(mustHex(t, file.Valid.Binding), sum[:]) || !json.Valid([]byte(file.JWKS)) || !json.Valid([]byte(file.Root)) {
-		t.Fatal("incomplete document or incorrect binding")
-	}
-	if !bytes.Equal(j.KeyEvidence.Document, []byte(file.Valid.Document)) || !bytes.Equal(j.KeyEvidence.CustodyList, []byte(file.Valid.List)) ||
-		!bytes.Equal(j.KeyEvidence.CustodyBundle, []byte(file.Valid.Bundle)) || j.KeyEvidence.Att != documentText(documentObject([]byte(file.Valid.Answer))["att"]) {
-		t.Fatal("the job file holds different evidence")
-	}
-	for _, c := range file.Cases {
-		t.Run(c.Variant, func(t *testing.T) {
-			answer := c.Answer
-			if answer == "" {
-				answer = file.Valid.Answer
-			}
-			// The checker is unavailable in the preview. The saved-file
-			// reader still checks the epoch structure, independently of trust.
-			if c.Expect.Accepted != (c.Expect.Check == 0) || c.Expect.Accepted != (c.Expect.Reason == "") ||
-				c.Expect.Accepted != (c.Expect.Rule == "") || c.Expect.Check < 0 || c.Expect.Check > 6 {
-				t.Fatal("inconsistent document verdict")
-			}
-			if c.Expect.Accepted && c.Expect.Epoch != j.Epoch.ID {
-				t.Fatal("wrong preferred epoch")
-			}
-			if c.Expect.Rule == "document_form" {
-				changed := j
-				raw, err := base64.StdEncoding.DecodeString(documentText(documentObject([]byte(answer))["document"]))
-				if err != nil {
-					t.Fatal(err)
-				}
-				changed.KeyEvidence.Document = raw
-				_, err = decodeJobFile(encodeJobFile(changed))
-				if asSealedError(t, err).Reason != "job_file_epoch_mismatch" {
-					t.Fatalf("unexpected document verdict: %v", err)
-				}
-			}
-			_, err := (productionChecker{}).check([]byte(answer), time.Unix(file.Now, 0), []string{sealedfmt.SuiteXWing, sealedfmt.SuiteX25519})
-			if e := asSealedError(t, err); e.Step != 4 || e.Kind != SealedErrorSealingKey || e.Reason != "custody_list_unverifiable" {
-				t.Fatalf("unexpected preview verdict: %v", err)
 			}
 		})
 	}

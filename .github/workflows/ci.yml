@@ -29,6 +29,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go }}
+          cache-dependency-path: "**/go.sum"
 
       - name: gofmt
         run: test -z "$(gofmt -l .)"
@@ -63,6 +64,30 @@ jobs:
         if: matrix.go == '1.26.x'
         run: go test -count=1 ./internal/sealedfmt/
 
+      # The Sigstore verifier of sealed batches is a module of its own, which
+      # needs Go 1.26, so the steps above do not reach it.
+      - name: go vet (sealed)
+        if: matrix.go == '1.26.x'
+        working-directory: sealed
+        run: go vet ./...
+
+      - name: go mod tidy diff (sealed)
+        if: matrix.go == '1.26.x'
+        working-directory: sealed
+        run: go mod tidy -diff
+
+      - name: golangci-lint (sealed)
+        if: matrix.go == '1.26.x'
+        working-directory: sealed
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.6.0 run ./...
+
+      - name: go test race (sealed)
+        if: matrix.go == '1.26.x'
+        working-directory: sealed
+        run: go test -race ./...
+
+      # Its rows for sealed batches need Go 1.26; the older job leaves them
+      # out and says how many.
       - name: mutation and static negative checks
         run: go run ./scripts/mutation-check
 

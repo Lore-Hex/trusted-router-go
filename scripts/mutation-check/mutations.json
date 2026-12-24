@@ -145,5 +145,1373 @@
     "before": "headers.Set(key, layer[key])",
     "after": "headers[key] = []string{layer[key]}",
     "test": "TestHeaderMergeCaseInsensitive"
+  },
+  {
+    "name": "sealing-key-ready",
+    "file": "batches_trust.go",
+    "before": "{ return sealingKeyRefusal(c.trust.Ready()) }",
+    "after": "{ return nil }",
+    "test": "TestWithoutASigstoreVerifierNothingIsFetchedSealedOrSent",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-decision",
+    "file": "batches_trust.go",
+    "before": "return sealingKeyRefusal(c.trust.Decide(ctx, key.checked, now, seal))",
+    "after": "return seal()",
+    "test": "TestARefusedDecisionTakesFreshEvidenceOnce",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-second-decision",
+    "file": "batches_sealed.go",
+    "before": "for again := true; ; again = false {",
+    "after": "for again := true; ; {",
+    "test": "TestARefusedDecisionTakesFreshEvidenceOnce",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-known-conflict",
+    "file": "batches_sealed.go",
+    "before": "refused.Reason != \"custody_list_conflict\" && ",
+    "after": "",
+    "test": "TestOnlyADecisionThatFreshEvidenceCanChangeIsMadeAgain",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-ended-caller",
+    "file": "batches_sealed.go",
+    "before": "!again || ctx.Err() != nil || !worthAnotherCheck(err)",
+    "after": "!again || !worthAnotherCheck(err)",
+    "test": "TestTheCallersContextEndsTheKeyStep",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-status",
+    "file": "batches_sealed.go",
+    "before": "\tif resp.StatusCode != http.StatusOK {\n\t\treturn nil, unavailable(\"status \" + strconv.Itoa(resp.StatusCode))\n\t}\n",
+    "after": "",
+    "test": "TestTheSealingKeysAnswerIsReadAsSent",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-codings",
+    "file": "transport.go",
+    "before": "\tif codings != \"\" {\n\t\treq.Header.Set(\"accept-encoding\", codings)\n\t}\n",
+    "after": "",
+    "test": "TestTheSealingKeysAnswerIsReadAsSent",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-requests-first",
+    "file": "batches_sealed.go",
+    "before": "return items[i], nil",
+    "after": "return serializeRequest(req.Requests[i], int64(i))",
+    "test": "TestTheRequestsAreSerializedBeforeTheKeyIsFetched",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealing-key-address-user",
+    "file": "batches_sealed.go",
+    "before": "withoutUser(r.client.apiRoot())+sealingKeyPath",
+    "after": "r.client.apiRoot()+sealingKeyPath",
+    "test": "TestTheSealingKeyIsFetchedWithoutTheUserOfTheAddress",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealed-custom-ids",
+    "file": "batches_sealed.go",
+    "before": "append(customIDs, request.CustomID)",
+    "after": "append(customIDs, requests[i].CustomID)",
+    "test": "TestTheJobFileHasTheCustomIDsThatWereSealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "temporary-names-first",
+    "file": "batches_sealed.go",
+    "before": "\terr = writeNewFile(bodyPath, suffix, func",
+    "after": "\tsuffix, _ = newSuffix()\n\terr = writeNewFile(bodyPath, suffix, func",
+    "test": "TestNoRandomnessIsReadAfterTheKeyIsFetched",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-of-another-suite",
+    "file": "batches_document.go",
+    "before": "if _, known := sealedfmt.PublicKeySize(suite); !known {",
+    "after": "if false {",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-of-a-known-suite",
+    "file": "batches_document.go",
+    "before": "err != nil || own != keyID",
+    "after": "err != nil || own == \"\"",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-without-a-suite",
+    "file": "batches_document.go",
+    "before": " || suite == \"\"",
+    "after": "",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "no-randomness-after-the-get",
+    "file": "batches_sealed.go",
+    "before": "\tkey, err := r.checker.check(ctx, answer, r.now(), suites)\n",
+    "after": "\t_, _ = newSuffix()\n\tkey, err := r.checker.check(ctx, answer, r.now(), suites)\n",
+    "test": "TestNoRandomnessIsReadAfterTheKeyIsFetched",
+    "go": "go1.26"
+  },
+  {
+    "name": "results-record-the-acceptance",
+    "file": "batches_sealed.go",
+    "before": "\t\tif _, saveErr := r.acceptEvidence(path, job, document, view); saveErr != nil {\n\t\t\treturn batchView{}, nil, nil, saveErr\n\t\t}\n",
+    "after": "",
+    "test": "TestAReadThatResultsRefusesCanProveTheAcceptance",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-id-digits",
+    "file": "batches_document.go",
+    "before": "!lowercaseHex(keyID, 32)",
+    "after": "keyID == \"\"",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-id-form",
+    "file": "batches_document.go",
+    "before": " || !lowercaseHex(keyID, 32)",
+    "after": "",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-size-decoded",
+    "file": "internal/sealedtrust/answer.go",
+    "before": "if len(answer) > maxAnswerBytes {",
+    "after": "if false {",
+    "test": "TestAnAnswerIsDecodedWithinItsLimits",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-size-sent",
+    "file": "internal/sealedtrust/answer.go",
+    "before": "if s.left -= int64(n); s.left < 0 {",
+    "after": "if s.left -= int64(n); false {",
+    "test": "TestAnAnswerIsDecodedWithinItsLimits",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-more-after-the-stream",
+    "file": "internal/sealedtrust/answer.go",
+    "before": "buffered.ReadByte(); !errors.Is(err, io.EOF) {",
+    "after": "buffered.ReadByte(); err != nil && !errors.Is(err, io.EOF) {",
+    "test": "TestAnAnswerIsDecodedWithinItsLimits",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-members",
+    "file": "internal/sealedtrust/answer.go",
+    "before": "if !exactly(object, \"document\", \"att\", \"att_kind\") {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "answer-kind",
+    "file": "internal/sealedtrust/answer.go",
+    "before": "if !isText(object[\"att_kind\"], attestationKind) {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-signature",
+    "file": "internal/sealedtrust/token.go",
+    "before": "signed[:], signature) != nil {",
+    "after": "signed[:], signature) == rsa.ErrDecryption {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-critical-header",
+    "file": "internal/sealedtrust/token.go",
+    "before": "_, ok := header[\"crit\"]; ok {",
+    "after": "_, ok := header[\"crit\"]; ok && false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-algorithm",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !isText(header[\"alg\"], \"RS256\") {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-key-size",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case bits < minRSAKeyBits:",
+    "after": "case bits < 0:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-key-kind",
+    "file": "internal/sealedtrust/token.go",
+    "before": "!isText(named[\"kty\"], \"RSA\")",
+    "after": "false",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-issuer",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !isText(claims[\"iss\"], TokenIssuer) {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-audience",
+    "file": "internal/sealedtrust/token.go",
+    "before": "!ok || audience != tokenAudience",
+    "after": "!ok || audience == \"\"",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-one-value",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if len(list) != 1 {",
+    "after": "if len(list) < 1 {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-expiry",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case t.expiresAt <= now:",
+    "after": "case t.expiresAt < now:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-from-the-future",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case t.issuedAt > now+maxTokenSkewSeconds:",
+    "after": "case false:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-age",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case now-t.issuedAt > maxTokenAgeSeconds:",
+    "after": "case false:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-not-before",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case t.notBefore > now+maxTokenSkewSeconds:",
+    "after": "case false:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-nonce-form",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !lowerHex(nonce, 2*len(out.nonce)) {",
+    "after": "if len(nonce) != 2*len(out.nonce) {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-software",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !isText(claims[\"swname\"], \"CONFIDENTIAL_SPACE\") {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-debug",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !isText(claims[\"dbgstat\"], \"disabled-since-boot\") {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-stable-image",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !holdsText(space[\"support_attributes\"], \"STABLE\") {",
+    "after": "if space == nil {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-hardware",
+    "file": "internal/sealedtrust/token.go",
+    "before": "case \"GCP_AMD_SEV\", \"GCP_AMD_SEV_ES\", \"GCP_INTEL_TDX\":\n\tdefault:",
+    "after": "case \"GCP_AMD_SEV\", \"GCP_AMD_SEV_ES\", \"GCP_INTEL_TDX\", \"GCP_SHIELDED_VM\":\n\tdefault:",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-project",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !isText(machine[\"project_number\"], tokenProjectNumber) {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-service-account",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if !holdsText(claims[\"google_service_accounts\"], tokenServiceAccount) {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-size",
+    "file": "internal/sealedtrust/token.go",
+    "before": "if len(token) > maxTokenBytes {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-one-spelling",
+    "file": "internal/sealedtrust/token.go",
+    "before": " || base64.RawURLEncoding.EncodeToString(raw) != segment {",
+    "after": " {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "token-machine-id",
+    "file": "internal/sealedtrust/token.go",
+    "before": "identity.text(machine[\"instance_id\"], \"submods.gce.instance_id\"); err != nil {",
+    "after": "identity.text(machine[\"instance_id\"], \"submods.gce.instance_id\"); err != nil && false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-version",
+    "file": "internal/sealedtrust/document.go",
+    "before": "!ok || v != 1 {",
+    "after": "!ok || v < 1 {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-signing-key-size",
+    "file": "internal/sealedtrust/document.go",
+    "before": "if len(public) != ed25519.PublicKeySize {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-binding",
+    "file": "internal/sealedtrust/document.go",
+    "before": "binding[:], nonce[:]) != 1",
+    "after": "binding[:], nonce[:]) > 1",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-one-preferred-epoch",
+    "file": "internal/sealedtrust/document.go",
+    "before": "if preferred > 1 {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-epoch-twice",
+    "file": "internal/sealedtrust/document.go",
+    "before": "if len(named) != len(epochs) {",
+    "after": "if len(named) > len(epochs) {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-epoch-times",
+    "file": "internal/sealedtrust/document.go",
+    "before": "if createdAt >= out.SealNotAfter || out.SealNotAfter >= out.OpenNotAfter {",
+    "after": "if createdAt < 0 {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "document-key-id",
+    "file": "internal/sealedtrust/document.go",
+    "before": "err != nil || id != key.id",
+    "after": "err != nil || id == \"\"",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "members-given-twice",
+    "file": "internal/sealedtrust/values.go",
+    "before": "object, err := sealedfmt.StrictMembers(raw)",
+    "after": "var object members\n\terr := json.Unmarshal(raw, &object)",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "integer-minus-zero",
+    "file": "internal/sealedtrust/values.go",
+    "before": "if digits[i] < '0' || digits[i] > '9' {",
+    "after": "if digits[i] != '-' && (digits[i] < '0' || digits[i] > '9') {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-members",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if !exactly(object, \"schema\", \"plane\", \"issued_at\", \"expires_at\", \"image_digests\") {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-schema-and-plane",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if !isText(object[\"schema\"], custodySchema) || !isText(object[\"plane\"], custodyPlane) {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-lifetime",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "lifetime <= 0 || lifetime > maxListLifetimeSeconds",
+    "after": "lifetime <= 0",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-order",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "n > 0 && strings.Compare(list.imageDigests[n-1], digest) >= 0",
+    "after": "n > 0 && strings.Compare(list.imageDigests[n-1], digest) == 2",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-expiry",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if now >= l.expiresAt {",
+    "after": "if now > l.expiresAt {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-ahead-of-the-clock",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if l.issuedAt > now+maxListSkewSeconds {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-ahead-of-the-log",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if l.issuedAt > logTime+maxListSkewSeconds {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-older-than-the-document",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if l.issuedAt < d.custodyIssuedAt {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-other-bytes",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if l.issuedAt == d.custodyIssuedAt && l.sha256 != d.custodySHA256 {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-promise",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if _, ok := asObject(entry[\"inclusionPromise\"]); !ok {",
+    "after": "if false {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-one-entry",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if len(entries) != 1 {",
+    "after": "if len(entries) < 1 {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-digest",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "!isText(digest[\"algorithm\"], \"SHA2_256\")",
+    "after": "len(digest) == 0",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-verified",
+    "file": "internal/sealedtrust/history.go",
+    "before": "\tif err != nil {\n\t\treturn nil, 0, refuse(4, \"custody_signature_invalid\", \"the signed list could not be verified\")\n\t}\n\t// The time",
+    "after": "\tif err != nil {\n\t\tlogTime = stated\n\t}\n\t// The time",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-verified-log-time",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if logTime != stated {",
+    "after": "if logTime != stated && stated == 0 {",
+    "test": "TestTheLogTimeIsTheVerifiedOne",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "bundle-of-the-same-host",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "fetcher.evidence(ctx, host+bundlePath, maxBundleBytes)",
+    "after": "fetcher.evidence(ctx, trustHosts[0]+bundlePath, maxBundleBytes)",
+    "test": "TestTheNewestListOfBothHostsIsUsed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-newest-of-both-hosts",
+    "file": "internal/sealedtrust/history.go",
+    "before": "case out.list == nil || list.issuedAt > out.list.issuedAt:",
+    "after": "case out.list == nil:",
+    "test": "TestTheNewestListOfBothHostsIsUsed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-hosts-disagree",
+    "file": "internal/sealedtrust/history.go",
+    "before": "case list.issuedAt == out.list.issuedAt && !list.same(out.list):",
+    "after": "case false:",
+    "test": "TestTwoListsOfOneTimeAreRefused",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "history-older-list",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if chosen.issuedAt < known.issuedAt {",
+    "after": "if false {",
+    "test": "TestAnOlderListIsNeverTakenAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "history-other-bytes",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if chosen.issuedAt == known.issuedAt && !chosen.same(known) {",
+    "after": "if false {",
+    "test": "TestTwoListsOfOneTimeAreRefused",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "history-root-no-longer-in-use",
+    "file": "internal/sealedtrust/history.go",
+    "before": "\tif c.root.generation == root.generation {\n\t\tc.newest = chosen\n\t}\n",
+    "after": "\tc.newest = chosen\n",
+    "test": "TestAListOfARootNoLongerInUseIsNotRemembered",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "verifier-missing",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif err := c.Ready(); err != nil {\n\t\treturn nil, err\n\t}\n\t// Check 1",
+    "after": "\t// Check 1",
+    "test": "TestWithoutAVerifierNothingIsFetched",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "list-size-in-images",
+    "file": "internal/sealedtrust/custody.go",
+    "before": " || len(digests) > maxListDigests {",
+    "after": " {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "clients-clock",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "if now < 0 || now > maxSafeInteger {",
+    "after": "if false {",
+    "test": "TestTheClientsClockHasToBeATime",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "image-on-the-list",
+    "file": "internal/sealedtrust/custody.go",
+    "before": "if !slices.Contains(l.imageDigests, digest) {",
+    "after": "if !slices.Contains(l.imageDigests, digest) && digest == \"\" {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "seal-window-spare",
+    "file": "internal/sealedtrust/document.go",
+    "before": "if now+sealWindowSpareSeconds >= e.SealNotAfter {",
+    "after": "if now >= e.SealNotAfter {",
+    "test": "TestEachRuleAlone",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-ended-caller",
+    "file": "internal/sealedtrust/history.go",
+    "before": "\tif ctx.Err() != nil {\n\t\treturn stopped(ctx, 6)\n\t}\n",
+    "after": "",
+    "test": "TestADecisionTakesOnlyItsOwnChecksKey",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-other-checkers-key",
+    "file": "internal/sealedtrust/history.go",
+    "before": " || key.fresh.by != c {",
+    "after": " {",
+    "test": "TestADecisionTakesOnlyItsOwnChecksKey",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-root",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if key.fresh.root != c.root.generation {",
+    "after": "if false {",
+    "test": "TestARootPutInUseMeanwhileIsDecidedOn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-token-times",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if err := key.fresh.token.check(now); err != nil {",
+    "after": "if err := key.fresh.token.check(now); err != nil && false {",
+    "test": "TestTheDecisionAppliesEachRuleOfTimeAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-list-times",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if err := key.fresh.chosen.checkClock(now); err != nil {",
+    "after": "if err := key.fresh.chosen.checkClock(now); err != nil && false {",
+    "test": "TestTheDecisionAppliesEachRuleOfTimeAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-seal-window",
+    "file": "internal/sealedtrust/history.go",
+    "before": "return key.Epoch.checkSealWindow(now)",
+    "after": "return nil",
+    "test": "TestTheDecisionAppliesEachRuleOfTimeAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-after-the-seal",
+    "file": "internal/sealedtrust/history.go",
+    "before": "return c.stillHolds(key, now().Unix())",
+    "after": "return nil",
+    "test": "TestTheDecisionAppliesEachRuleOfTimeAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-newer-list-of-the-check",
+    "file": "internal/sealedtrust/history.go",
+    "before": "for _, other := range fresh.standing {",
+    "after": "for _, other := range fresh.standing[:0] {",
+    "test": "TestAListThatHoldsOnlyAtTheDecision",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-newer-list-is-kept",
+    "file": "internal/sealedtrust/history.go",
+    "before": "\t\t\tc.newest = other\n\t\t\treturn",
+    "after": "\t\t\treturn",
+    "test": "TestAListThatHoldsOnlyAtTheDecision",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-later-list-of-another-check",
+    "file": "internal/sealedtrust/history.go",
+    "before": "c.newest == nil || other.issuedAt > c.newest.issuedAt",
+    "after": "c.newest == nil || other.issuedAt != c.newest.issuedAt",
+    "test": "TestAListThatHoldsOnlyAtTheDecision",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-superseded",
+    "file": "internal/sealedtrust/history.go",
+    "before": "if c.newest == nil || !c.newest.same(fresh.chosen) {",
+    "after": "if false {",
+    "test": "TestAnOlderListIsNeverTakenAgain",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "decision-and-seal-in-one-hold",
+    "file": "internal/sealedtrust/history.go",
+    "before": "\tif err := seal(); err != nil {",
+    "after": "\tc.history.Unlock()\n\terr := seal()\n\tc.history.Lock()\n\tif err != nil {",
+    "test": "TestNothingIsAcceptedBetweenTheDecisionAndTheSeal",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-after-half-a-day",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "return elapsed >= rootMaxAge",
+    "after": "return false",
+    "test": "TestTheRootIsRefreshedOnItsSchedule",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-after-a-failure",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif c.attempt.failed {\n\t\treturn elapsed >= refreshRetry\n\t}\n",
+    "after": "",
+    "test": "TestTheRootIsRefreshedOnItsSchedule",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-after-the-clock-went-back",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif elapsed < 0 {\n\t\treturn true\n\t}\n",
+    "after": "",
+    "test": "TestTheRootIsRefreshedOnItsSchedule",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-by-its-caller",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif left {\n",
+    "after": "\tif left && false {\n",
+    "test": "TestARefreshThatItsCallerEndedStaysDue",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-after-its-success",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tif left {\n",
+    "after": "\tif left && err != nil {\n",
+    "test": "TestARefreshThatItsCallerEndedStaysDue",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-own-time",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "failed := late || err != nil",
+    "after": "failed := late && false || err != nil",
+    "test": "TestARefreshThatRunsOutOfItsOwnTimeHasFailed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-caller-judged-before-the-hold",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tended := c.config.Clock().Round(0) // By the wall clock, which goes on while the machine sleeps.\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\t// Whether it came in time is judged by one look, in the hold that writes\n\t// what came of it, because the wait for the history can outlast either\n\t// context. The refresh's own is read first: it ends with the caller's, and\n\t// that is no failure.\n\tlate, left := refreshCtx.Err() != nil, ctx.Err() != nil\n",
+    "after": "\tleft := ctx.Err() != nil\n\tended := c.config.Clock().Round(0)\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\tlate := refreshCtx.Err() != nil\n",
+    "test": "TestARefreshIsJudgedInTheHoldThatWritesIt",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-time-judged-before-the-hold",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tended := c.config.Clock().Round(0) // By the wall clock, which goes on while the machine sleeps.\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\t// Whether it came in time is judged by one look, in the hold that writes\n\t// what came of it, because the wait for the history can outlast either\n\t// context. The refresh's own is read first: it ends with the caller's, and\n\t// that is no failure.\n\tlate, left := refreshCtx.Err() != nil, ctx.Err() != nil\n",
+    "after": "\tlate := refreshCtx.Err() != nil\n\tended := c.config.Clock().Round(0)\n\tc.history.Lock()\n\tdefer c.history.Unlock()\n\tleft := ctx.Err() != nil\n",
+    "test": "TestARefreshIsJudgedInTheHoldThatWritesIt",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-own-context-read-first",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "late, left := refreshCtx.Err() != nil, ctx.Err() != nil",
+    "after": "left, late := ctx.Err() != nil, refreshCtx.Err() != nil",
+    "test": "TestACallerThatLeavesIsNoFailedRefresh",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-wait-ends-with-the-caller",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\t\tdefer func() { <-c.refreshing }()\n\tcase <-ctx.Done():\n",
+    "after": "\t\tdefer func() { <-c.refreshing }()\n",
+    "test": "TestWaitingForAnotherChecksRefresh",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-tls-only",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "request.URL.Scheme != \"https\" || ",
+    "after": "",
+    "test": "TestOnlyATrustedServerOverTLSIsAsked",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-redirect",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "return http.ErrUseLastResponse",
+    "after": "return nil",
+    "test": "TestAnAnswerIsTakenAsItIsOrNotAtAll",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-proxy",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "Proxy:                  nil, // Not http.ProxyFromEnvironment.",
+    "after": "Proxy:                  http.ProxyFromEnvironment,",
+    "test": "TestTheEnvironmentGivesNoProxyAndNoAuthority",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-old-tls",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "MinVersion: tls.VersionTLS12",
+    "after": "MinVersion: tls.VersionTLS10",
+    "test": "TestOnlyATrustedServerOverTLSIsAsked",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-own-connection",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\t\tDisableKeepAlives:      true,\n",
+    "after": "",
+    "test": "TestAFetchSaysNothingOfTheCaller",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-body-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "err != nil || int64(len(body)) > limit || ctx.Err() != nil",
+    "after": "err != nil || ctx.Err() != nil",
+    "test": "TestAnAnswerIsTakenAsItIsOrNotAtAll",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-late-body",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "int64(len(body)) > limit || ctx.Err() != nil",
+    "after": "int64(len(body)) > limit",
+    "test": "TestABodyThatEndsTooLateIsNotUsed",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-coding",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "!asItIs(response.Header.Values(\"Content-Encoding\")) || ",
+    "after": "",
+    "test": "TestAnAnswerIsTakenAsItIsOrNotAtAll",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-coding-empty",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "return len(codings) == 0 || ",
+    "after": "return strings.Join(codings, \"\") == \"\" || ",
+    "test": "TestEveryCodingOfAnAnswerCounts",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-coding-twice",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "len(codings) == 1 && ",
+    "after": "",
+    "test": "TestEveryCodingOfAnAnswerCounts",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-header-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\t\tMaxResponseHeaderBytes: maxFetchHeaderBytes,\n",
+    "after": "",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-dial-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "net.Dialer{Timeout: fetchPatience}",
+    "after": "net.Dialer{}",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-handshake-limit",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\t\tTLSHandshakeTimeout:    fetchPatience,\n",
+    "after": "",
+    "test": "TestATransportOfItsOwn",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-ends-its-dial",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "dial(ctx, network, address)",
+    "after": "dial(context.WithoutCancel(ctx), network, address)",
+    "test": "TestAStalledDialEndsWithItsFetch",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-ends-its-connection",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "context.AfterFunc(ctx, func() {",
+    "after": "context.AfterFunc(context.WithoutCancel(ctx), func() {",
+    "test": "TestAStalledHandshakeEndsWithItsFetch",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-wait-ends-with-the-caller",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\tcase <-started.done:\n\tcase <-ctx.Done():\n",
+    "after": "\tcase <-started.done:\n",
+    "test": "TestNoCheckWaitsForTheStartAfterItsCallerLeft",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-shared",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "if started == nil {",
+    "after": "if true {",
+    "test": "TestNoCheckWaitsForTheStartAfterItsCallerLeft",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "start-again-after-a-failure",
+    "file": "internal/sealedtrust/checker.go",
+    "before": "\t\tc.started = nil\n",
+    "after": "",
+    "test": "TestAClientThatCannotBeMadeRefusesCheck2",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "fetch-ended-caller",
+    "file": "internal/sealedtrust/fetch.go",
+    "before": "\tif ctx.Err() != nil {\n\t\treturn 0, nil, errUnanswered // An ended call sends nothing.\n\t}\n",
+    "after": "",
+    "test": "TestAnEndedCallSendsNothing",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "authorities-named-by-the-environment",
+    "file": "internal/sealedtrust/authorities.go",
+    "before": "len(pool.Subjects()) == 0 && ",
+    "after": "",
+    "test": "TestOnlyTheSystemsOwnVerifierStandsForItself",
+    "dir": "internal/sealedtrust",
+    "go": "go1.26"
+  },
+  {
+    "name": "sigstore-identity",
+    "file": "sealed/verify.go",
+    "before": "verify.NewShortCertificateIdentity(issuer, \"\", signer, \"\")",
+    "after": "verify.NewShortCertificateIdentity(\"\", \".*\", \"\", \".*\")",
+    "test": "TestEachRuleOfSigstoreAlone",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "sigstore-certificate-timestamp",
+    "file": "sealed/verify.go",
+    "before": "\t\tverify.WithSignedCertificateTimestamps(1),\n",
+    "after": "",
+    "test": "TestEachRuleOfSigstoreAlone",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "sigstore-log-entry",
+    "file": "sealed/verify.go",
+    "before": "\t\tverify.WithTransparencyLog(1),\n",
+    "after": "",
+    "test": "TestEachRuleOfSigstoreAlone",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "sigstore-panic",
+    "file": "sealed/verify.go",
+    "before": "\tdefer func() {\n\t\tif recover() != nil {\n\t\t\tlogTime, err = 0, errGaveUp\n\t\t}\n\t}()\n",
+    "after": "",
+    "test": "TestAPanicOfTheLibraryIsAnError",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-root",
+    "file": "sealed/refresh.go",
+    "before": "if root.Version < s.root.Version {",
+    "after": "if false {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-timestamp",
+    "file": "sealed/refresh.go",
+    "before": "timestamp.Signed.Version < s.timestamp || ",
+    "after": "",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-snapshot",
+    "file": "sealed/refresh.go",
+    "before": " || snapshot.Version < s.snapshot {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-targets",
+    "file": "sealed/refresh.go",
+    "before": "if targets.Signed.Version < s.targets {",
+    "after": "if false {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-renewed-root",
+    "file": "sealed/refresh.go",
+    "before": "return one != nil && other != nil && ",
+    "after": "return false && ",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-same-threshold",
+    "file": "sealed/refresh.go",
+    "before": "one.Threshold == other.Threshold && ",
+    "after": "",
+    "test": "TestTheKeysOfARoleAreTheSame",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-older-targets-that-a-snapshot-named",
+    "file": "sealed/refresh.go",
+    "before": " || targets.Version < s.named {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-that-is-not-the-named-one",
+    "file": "sealed/refresh.go",
+    "before": "snapshot != nil && snapshot.Signed.Version == s.snapshot",
+    "after": "snapshot != nil",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-expired-timestamp",
+    "file": "sealed/refresh.go",
+    "before": " && !timestamp.Signed.IsExpired(verified.RefTime) {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-expired-snapshot",
+    "file": "sealed/refresh.go",
+    "before": " && !snapshot.Signed.IsExpired(verified.RefTime) {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-timestamp-by-another-time",
+    "file": "sealed/refresh.go",
+    "before": "timestamp.Signed.IsExpired(verified.RefTime)",
+    "after": "timestamp.Signed.IsExpired(time.Now())",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-by-another-time",
+    "file": "sealed/refresh.go",
+    "before": "snapshot.Signed.IsExpired(verified.RefTime)",
+    "after": "snapshot.Signed.IsExpired(time.Now())",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-refused-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {\n",
+    "after": "func (s *seen) keep(verified trustedmetadata.TrustedMetadata) (err error) {\n\tdefer func(before seen) {\n\t\tif err != nil {\n\t\t\t*s = before\n\t\t}\n\t}(*s)\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.snapshot, s.named = 0, 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys-snapshot",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.timestamp, s.named = 0, 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-timestamp-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "s.timestamp, s.snapshot, s.named = 0, 0, 0",
+    "after": "s.timestamp, s.snapshot = 0, 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-snapshot-keys",
+    "file": "sealed/refresh.go",
+    "before": "\t\t\ts.snapshot, s.named = 0, 0\n",
+    "after": "\t\t\ts.named = 0\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-snapshot-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "\t\t\ts.snapshot, s.named = 0, 0\n",
+    "after": "\t\t\ts.snapshot = 0\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-targets-keys",
+    "file": "sealed/refresh.go",
+    "before": "s.named, s.targets = 0, 0",
+    "after": "s.named = 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-new-targets-keys-named",
+    "file": "sealed/refresh.go",
+    "before": "s.named, s.targets = 0, 0",
+    "after": "s.targets = 0",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-timestamp-names-no-snapshot",
+    "file": "sealed/refresh.go",
+    "before": "snapshot == nil || ",
+    "after": "",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-names-no-targets",
+    "file": "sealed/refresh.go",
+    "before": "targets == nil || ",
+    "after": "",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-panic-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\tdefer func() {\n\t\tif recover() != nil {\n\t\t\terr = errGaveUp\n\t\t}\n\t}()\n\treturn update.Refresh()\n",
+    "after": "\treturn update.Refresh()\n",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-failed-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "after": "\tif refreshErr != nil {\n\t\treturn nil, refreshErr\n\t}\n\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-failed-target-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\t_, rootJSON, err := update.DownloadTarget(target, \"\", \"\")\n\tif err != nil {\n",
+    "after": "\t_, rootJSON, err := update.DownloadTarget(target, \"\", \"\")\n\tif err != nil {\n\t\ts.seen = seen{}\n",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-is-seen",
+    "file": "sealed/refresh.go",
+    "before": "\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "after": "\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {",
+    "test": "TestWhatVerifiedCountsHoweverTheRefreshEnded",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-ended-late",
+    "file": "sealed/refresh.go",
+    "before": "\t\tif ended := ctx.Err(); ended != nil {\n\t\t\tnext, err = nil, ended\n\t\t}\n",
+    "after": "",
+    "test": "TestARefreshThatItsCallerEnded",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-no-local-metadata",
+    "file": "sealed/refresh.go",
+    "before": "\tsettings.LocalMetadataDir = noDirectory\n",
+    "after": "",
+    "test": "TestARefreshFollowsTheUpdateFramework",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-server-error",
+    "file": "sealed/refresh.go",
+    "before": "StatusCode: status, URL: url",
+    "after": "StatusCode: http.StatusNotFound, URL: url",
+    "test": "TestARefreshThatDoesNotHoldFails",
+    "dir": "sealed",
+    "go": "go1.26"
   }
 ]

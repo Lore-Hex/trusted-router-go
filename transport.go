@@ -299,6 +299,13 @@ func (c *Client) do(ctx context.Context, spec requestSpec) (*http.Response, erro
 // follows — telemetryReporter.post in telemetry_reporter.go has the same
 // single-shot shape, on the reporter's own client.
 func (c *Client) absoluteRequest(ctx context.Context, method, requestURL string) (*http.Response, error) {
+	return c.absoluteRequestIn(ctx, method, requestURL, "")
+}
+
+// absoluteRequestIn is absoluteRequest naming the content codings it accepts.
+// The answer's body then stays in the coding it was sent in, where net/http
+// would decode one it asked for itself. Without codings it is up to net/http.
+func (c *Client) absoluteRequestIn(ctx context.Context, method, requestURL, codings string) (*http.Response, error) {
 	timeout, hasTimeout := c.effectiveTimeout(nil)
 	attemptCtx, cancel := contextWithOptionalTimeout(ctx, timeout, hasTimeout)
 	req, err := http.NewRequestWithContext(attemptCtx, method, requestURL, nil)
@@ -310,6 +317,9 @@ func (c *Client) absoluteRequest(ctx context.Context, method, requestURL string)
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("user-agent", userAgent())
+	if codings != "" {
+		req.Header.Set("accept-encoding", codings)
+	}
 	// Public metadata is credential-free even when the caller configured
 	// credential-shaped default headers on the SDK client.
 	stripCredentialHeaders(req.Header)

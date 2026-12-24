@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,7 +24,20 @@ import (
 //go:embed mutations.json
 var manifest []byte
 
-type mutation struct{ Name, File, Before, After, Test string }
+type mutation struct {
+	Name, File, Before, After, Test string
+	// Dir is the directory of the package that has Test, where it is not the
+	// root's: an internal package, or the module sealed/.
+	Dir string
+	// Go is the oldest Go that builds File and Test, such as go1.26, where
+	// that is not the module's own. An older one leaves the row out.
+	Go string
+}
+
+// judged reports whether the Go that runs this command builds m's files.
+func (m mutation) judged() bool {
+	return m.Go == "" || version.Compare(runtime.Version(), m.Go) >= 0
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -59,11 +75,12 @@ func run(ctx context.Context) (result error) {
 		return err
 	}
 	// Preflight every pattern before running anything: stale or duplicate records fail closed.
-	tests := map[string]bool{}
-	var names []string
+	var judged []mutation
+	var dirs []string
+	tests := map[string][]string{}
 	for _, m := range mutations {
-		if !fs.ValidPath(m.File) {
-			return fmt.Errorf("invalid manifest path %q", m.File)
+		if !fs.ValidPath(m.File) || m.Dir != "" && !fs.ValidPath(m.Dir) {
+			return fmt.Errorf("invalid manifest path %q in %q", m.File, m.Dir)
 		}
 		original, err := os.ReadFile(filepath.Join(scratch, m.File)) //nolint:gosec // G304: validated relative path from the embedded manifest, inside the temporary copy.
 		if err != nil {
@@ -72,16 +89,27 @@ func run(ctx context.Context) (result error) {
 		if m.Before == "" || m.Before == m.After || strings.Count(string(original), m.Before) != 1 {
 			return fmt.Errorf("STALE %s: before must match exactly once", m.Name)
 		}
-		if !tests[m.Test] {
-			tests[m.Test] = true
-			names = append(names, m.Test)
+		if !m.judged() {
+			continue
+		}
+		judged = append(judged, m)
+		if !slices.Contains(dirs, m.Dir) {
+			dirs = append(dirs, m.Dir)
+		}
+		if !slices.Contains(tests[m.Dir], m.Test) {
+			tests[m.Dir] = append(tests[m.Dir], m.Test)
 		}
 	}
-	if out, err := command(ctx, scratch, "go", "test", "-count=1", "-run", "^("+strings.Join(names, "|")+")$", "."); err != nil {
-		return fmt.Errorf("baseline tests failed: %w\n%s", err, out)
+	if left := len(mutations) - len(judged); left > 0 {
+		fmt.Printf("left out: %d mutations that %s does not build\n", left, runtime.Version())
 	}
-	fmt.Printf("baseline: %d focused tests passed\n", len(names))
-	for _, m := range mutations {
+	for _, dir := range dirs {
+		if out, err := command(ctx, filepath.Join(scratch, dir), "go", "test", "-count=1", "-run", "^("+strings.Join(tests[dir], "|")+")$", "."); err != nil {
+			return fmt.Errorf("baseline tests of %q failed: %w\n%s", dir, err, out)
+		}
+		fmt.Printf("baseline: %d focused tests passed in ./%s\n", len(tests[dir]), dir)
+	}
+	for _, m := range judged {
 		if err := checkMutation(ctx, scratch, m); err != nil {
 			return err
 		}
@@ -93,7 +121,7 @@ func run(ctx context.Context) (result error) {
 	if err := checkStaticProbes(ctx, scratch); err != nil {
 		return err
 	}
-	fmt.Printf("KILLED %d/%d mutations; boundary gate passed\n", len(mutations), len(mutations))
+	fmt.Printf("KILLED %d/%d mutations; boundary gate passed\n", len(judged), len(judged))
 	return nil
 }
 
@@ -124,7 +152,7 @@ func checkMutation(ctx context.Context, root string, m mutation) (result error) 
 		return err
 	}
 	started := time.Now()
-	out, err := command(ctx, root, "go", "test", "-count=1", "-run", "^"+m.Test+"$", ".")
+	out, err := command(ctx, filepath.Join(root, m.Dir), "go", "test", "-count=1", "-run", "^"+m.Test+"$", ".")
 	if err == nil {
 		return fmt.Errorf("SURVIVED %s (%s)", m.Name, m.Test)
 	}

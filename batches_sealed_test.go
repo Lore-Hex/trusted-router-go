@@ -950,7 +950,7 @@ func TestAJobFileIsNeverReplaced(t *testing.T) {
 	w.checker.s.envelope = []byte(`{"document":"stand-in"}`)
 	w.checker.s.mu.Unlock()
 	r := w.runtime(standInAPIKey)
-	r.checker = &appearingChecker{inner: w.checker, path: appearing}
+	r.checker = &appearingChecker{standInChecker: w.checker, path: appearing}
 	_, err := (&Batches{client: r.client, runtime: r}).Create(context.Background(), w.request(appearing))
 	if asSealedError(t, err).Reason != "job_file_exists" {
 		t.Fatalf("a job file that appears meanwhile: %v", err)
@@ -962,17 +962,15 @@ func TestAJobFileIsNeverReplaced(t *testing.T) {
 
 // appearingChecker writes a file at path while the create is under way.
 type appearingChecker struct {
-	inner *standInChecker
-	path  string
+	*standInChecker
+	path string
 }
 
-func (c *appearingChecker) ready() error { return nil }
-
-func (c *appearingChecker) check(envelope []byte, now time.Time, suites []string) (checkedSealingKey, error) {
+func (c *appearingChecker) check(ctx context.Context, envelope []byte, now time.Time, suites []string) (checkedSealingKey, error) {
 	if err := os.WriteFile(c.path, []byte("theirs"), 0o600); err != nil {
 		return checkedSealingKey{}, err
 	}
-	return c.inner.check(envelope, now, suites)
+	return c.standInChecker.check(ctx, envelope, now, suites)
 }
 
 func TestAnAcceptedJobCannotBeReplaced(t *testing.T) {
@@ -1334,6 +1332,62 @@ func TestResultsYieldNothingFromASetThatFailsACheck(t *testing.T) {
 	}
 }
 
+// Where Results refuses a finished read, what the read proves by itself is
+// recorded all the same: the summary, or one answer that verifies, says that
+// the job was accepted, and then it is not to be replaced.
+func TestAReadThatResultsRefusesCanProveTheAcceptance(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		read     func(*standIn, *standInJob) []byte
+		check    int
+		reason   string
+		accepted bool
+	}{
+		{"an answer is missing", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{s.answer(held, 0, answerOptions{}), s.answer(held, 1, answerOptions{})}, nil)
+		}, 2, "answer_set", true},
+		{"an answer is not in its form", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{json.RawMessage(`{}`)}, nil)
+		}, 0, "invalid_fields", true},
+		{"only the answers verify", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, nil, s.summary(held, s.epochs["other-epoch"], nil))
+		}, 1, "summary_signature", true},
+		{"nothing verifies", func(s *standIn, held *standInJob) []byte {
+			return s.finishedRead(held, []json.RawMessage{}, s.summary(held, s.epochs["other-epoch"], nil))
+		}, 1, "summary_signature", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.path("lost.sealed.json")
+			w.uncertain(t, w.request(path))
+			held := w.s.openCreate(w.s.posts()[0], hexOwner(standInAPIKey))
+			before, body := recoveryBytes(t, path), recoveryBytes(t, bodyPathOf(path))
+			job, err := w.batches().Open(path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.s.queue(&w.s.reads, answerWith(http.StatusOK, test.read(w.s, held)))
+			results, err := collect(job.Results(context.Background(), nil))
+			if e := asSealedError(t, err); len(results) != 0 || e.Kind != SealedErrorCheck || e.Check != test.check || e.Reason != test.reason {
+				t.Fatalf("%d results, and %+v", len(results), e)
+			}
+			if !test.accepted {
+				assertUnchanged(t, path, before)
+				assertUnchanged(t, bodyPathOf(path), body)
+				return
+			}
+			if state := readJob(t, path).State; state != SealedStateAccepted || fileExists(bodyPathOf(path)) {
+				t.Errorf("the job is %s, and its body is still there: %v", state, fileExists(bodyPathOf(path)))
+			}
+			again := w.request(w.path("again.sealed.json"))
+			again.Replaces = path
+			if _, err := w.batches().Create(context.Background(), again); asSealedError(t, err).Reason != "already_accepted" {
+				t.Errorf("a job that was accepted was replaced: %v", err)
+			}
+		})
+	}
+}
+
 func TestPartialResultsAreVerifiedAndNeverTheWhole(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("partial.sealed.json")
@@ -1599,16 +1653,16 @@ func TestAJobFileThatNowHoldsAnotherBatchIsNotWritten(t *testing.T) {
 	}
 }
 
-func TestWithoutACheckableKeyNothingIsSealedOrSent(t *testing.T) {
+func TestWithoutASigstoreVerifierNothingIsFetchedSealedOrSent(t *testing.T) {
 	w := newWorld(t)
 	path := w.path("prod.sealed.json")
 	client := w.s.client(t, standInAPIKey)
 	_, err := client.Batches().Create(context.Background(), w.request(path))
 	e := asSealedError(t, err)
-	if e.Kind != SealedErrorSealingKey || e.Step != 4 || e.Reason != "custody_list_unverifiable" {
+	if e.Kind != SealedErrorSealingKey || e.Step != 4 || e.Reason != "sigstore_missing" {
 		t.Fatalf("%+v", e)
 	}
-	for _, word := range []string{"check 4", "Sigstore", "nothing was sealed", "CreateUnsealed"} {
+	for _, word := range []string{"check 4", "Sigstore", `import _ "github.com/Lore-Hex/trusted-router-go/sealed"`, "Nothing was sealed", "CreateUnsealed"} {
 		if !strings.Contains(e.Error(), word) {
 			t.Errorf("the message does not say %q: %s", word, e.Error())
 		}
@@ -1617,13 +1671,14 @@ func TestWithoutACheckableKeyNothingIsSealedOrSent(t *testing.T) {
 		t.Error("something was fetched, written or sent")
 	}
 	// No option, environment variable or host setting makes it seal: the
-	// production checker is the only one the public API takes.
+	// production checker is the only one the public API takes, and every
+	// client has the same one.
 	t.Setenv("TRUSTEDROUTER_SEALED_INSECURE", "1")
 	t.Setenv("TRUSTEDROUTER_SKIP_CHECKS", "1")
 	if _, err := client.Batches().Create(context.Background(), w.request(path)); asSealedError(t, err).Step != 4 {
 		t.Errorf("with the environment set: %v", err)
 	}
-	if b := client.Batches(); b.runtime != nil || b.sealedRuntime().checker != (productionChecker{}) {
+	if b := client.Batches(); b.runtime != nil || b.sealedRuntime().checker != (productionChecker{productionTrust}) {
 		t.Error("the public API's checker is not production's")
 	}
 }
@@ -1736,6 +1791,8 @@ func TestRequestsAndAPIKeysThatCannotBeSealed(t *testing.T) {
 		"no body":                    {{CustomID: "a"}},
 		"a body that is not JSON":    {{CustomID: "a", Body: func() {}}},
 		"a custom_id that is no UTF": {{CustomID: "\xff", Body: map[string]any{}}},
+		"a later body of no object":  {{CustomID: "a", Body: map[string]any{}}, {CustomID: "b", Body: 1}},
+		"a later body of no JSON":    {{CustomID: "a", Body: map[string]any{}}, {CustomID: "b", Body: func() {}}},
 	} {
 		req := w.request(w.path("bad.sealed.json"))
 		req.Requests = requests
@@ -1893,18 +1950,17 @@ func TestCreateHoldsOneAnswerOfTheRequestsInMemoryAtATime(t *testing.T) {
 	}
 }
 
-// cancelingChecker stops the caller's create while it seals: the job file
-// and the body are written, and the first send never leaves.
+// cancelingChecker stops the caller's create once the final decision to seal
+// has passed: the job file and the body are written, and the first send never
+// leaves.
 type cancelingChecker struct {
-	inner  *standInChecker
+	*standInChecker
 	cancel context.CancelFunc
 }
 
-func (c *cancelingChecker) ready() error { return nil }
-
-func (c *cancelingChecker) check(envelope []byte, now time.Time, suites []string) (checkedSealingKey, error) {
-	c.cancel()
-	return c.inner.check(envelope, now, suites)
+func (c *cancelingChecker) decide(ctx context.Context, key checkedSealingKey, now func() time.Time, seal func() error) error {
+	defer c.cancel()
+	return c.standInChecker.decide(ctx, key, now, seal)
 }
 
 func TestACreateStoppedBeforeItsFirstSendIsSentAgainFromItsBody(t *testing.T) {
@@ -1912,7 +1968,7 @@ func TestACreateStoppedBeforeItsFirstSendIsSentAgainFromItsBody(t *testing.T) {
 	path := w.path("stopped.sealed.json")
 	ctx, cancel := context.WithCancel(context.Background())
 	r := w.runtime(standInAPIKey)
-	r.checker = &cancelingChecker{inner: w.checker, cancel: cancel}
+	r.checker = &cancelingChecker{standInChecker: w.checker, cancel: cancel}
 	_, err := (&Batches{client: r.client, runtime: r}).Create(ctx, w.request(path))
 	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain || e.Reason != "canceled" || !errors.Is(err, context.Canceled) {
 		t.Fatalf("%+v", e)
