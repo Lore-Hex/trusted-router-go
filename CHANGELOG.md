@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (unreleased)
+
+- Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on
+  `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, with a grade as the
+  model. For now a sealed order takes a `FinishWithin` from 60 seconds to three
+  days, `OnDeadline` `"cancel"`, which has to be given, and confidential
+  providers only. Its results can be read for 25 days after `ended_at`, those of
+  the other sealed batches for 28. The README says how such an order ends, what
+  it costs and what stays visible. When the gateway does not take the model or a
+  term, the error names it in the new `Param` and says what it may be. When the
+  gateway takes no sealed Pool orders from the account now, that is no word on an
+  earlier sending of the same body, and the error says so.
+- The errors that report `410 batch_expired` for a Pool order say that reading
+  ends 25 days after `ended_at`. They said 28, which is right for the other
+  sealed batches.
+- An error of a sealed batch names only the codes and the statuses that the SDK
+  knows, because nobody signs them. Any other code is `unknown_code` as the
+  `Reason`, and any other status is "unknown".
+
+## 0.8.0
+
+- Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.
 
 - Batches, sealed by default (a preview): `client.Batches()` creates, reads
   and waits for batches. `Create` seals every request on this machine to the
@@ -11,25 +32,14 @@
   that the set of answers is whole, and every answer's signature before it
   yields one, and opens each in its turn; a summary or an answer that verified
   counts as acceptance also where it refuses the set. The status and the counts
-  of a job that is running are not signed, nor is the code of an answer: an error
-  names only the codes and the statuses that the SDK knows. `Resend`, `Open`,
-  `Refresh` and `Wait` carry a job on from its file; a refusal, a validation
-  error and an unknown-field answer are each reported plainly. Sealed batches
-  need Go 1.26 or later (`crypto/hpke`); with an older Go every sealed call
-  returns `ErrSealedBatchesUnavailable`. `CreateUnsealed` and `RetrieveUnsealed`
-  are today's unsealed batches, with every Go. `PartialResults`, `Delete` and
+  of a job that is running are not signed. `Resend`, `Open`, `Refresh` and
+  `Wait` carry a job on from its file; a refusal, a validation error and an
+  unknown-field answer are each reported plainly. Sealed batches need Go 1.26
+  or later (`crypto/hpke`); with an older Go every sealed call returns
+  `ErrSealedBatchesUnavailable`. `CreateUnsealed` and `RetrieveUnsealed` are
+  today's unsealed batches, with every Go. `PartialResults`, `Delete` and
   `DeleteUnsealed` are kept for compatibility only: the preview serves complete
   results only, and the gateway has no route that deletes a batch.
-- Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on
-  `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, with a grade as the
-  model. For now a sealed order takes a `FinishWithin` from 60 seconds to three
-  days, `OnDeadline` `"cancel"`, which has to be given, and confidential
-  providers only. Its results can be read for 25 days after `ended_at`, those of
-  the other sealed batches for 28. The README says how such an order ends, what
-  it costs and what stays visible. When the gateway does not take the model or a
-  term, the error names it in `Param` and says what it may be. When the gateway
-  takes no sealed Pool orders from the account now, that is no word on an
-  earlier sending of the same body, and the error says so.
 - `Create` makes all six checks of the sealing key before it seals: the
   answer's form and limits, the attestation token with Google's key set, the
   token's binding of the key document, the signed custody list (both trust hosts
@@ -50,8 +60,7 @@
   Go 1.26 and brings Sigstore's library, which this module does not.
 - The sealed batch formats are a port of the gateway's own, checked against
   the shared vectors, which `scripts/sync-sealed-vectors` copies from a
-  commit of the gateway repository and records. Two of them are Pool jobs that
-  the gateway's own code made. CI runs them on Go 1.26.
+  commit of the gateway repository and records. CI runs them on Go 1.26.
 
 ## 0.7.0
 
