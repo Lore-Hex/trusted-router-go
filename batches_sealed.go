@@ -43,6 +43,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -327,8 +328,9 @@ func pauseFor(retryAfter *float64, pause time.Duration) time.Duration {
 }
 
 // fetchSealingKey is step 1: GET /sealing-key from the API host, with no
-// credential. A status other than 200 is refused with the status alone, and a
-// failure with nothing of its cause: nothing signs what the answer says.
+// credential, not even one that the host's address holds. A status other than
+// 200 is refused with the status alone, and a failure with nothing of its
+// cause: nothing signs what the answer says.
 func (r *sealedRuntime) fetchSealingKey(ctx context.Context) ([]byte, error) {
 	unavailable := func(got string) error {
 		e := sealingKeyError(1, "sealing_key_unavailable", "the sealing key could not be fetched: "+got+"; nothing was sealed")
@@ -337,7 +339,7 @@ func (r *sealedRuntime) fetchSealingKey(ctx context.Context) ([]byte, error) {
 		}
 		return e
 	}
-	resp, err := r.client.absoluteRequestIn(ctx, http.MethodGet, r.client.apiRoot()+sealingKeyPath, sealedtrust.AnswerCodings)
+	resp, err := r.client.absoluteRequestIn(ctx, http.MethodGet, withoutUser(r.client.apiRoot())+sealingKeyPath, sealedtrust.AnswerCodings)
 	if err != nil {
 		return nil, unavailable("no answer")
 	}
@@ -353,6 +355,17 @@ func (r *sealedRuntime) fetchSealingKey(ctx context.Context) ([]byte, error) {
 		return nil, sealingKeyRefusal(err)
 	}
 	return answer, nil
+}
+
+// withoutUser is an address without its user information, which net/http
+// would send as a credential.
+func withoutUser(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.User == nil {
+		return address
+	}
+	parsed.User = nil
+	return parsed.String()
 }
 
 // checkedKey gets the sealing key and makes every check on it.
@@ -582,24 +595,25 @@ func (r *sealedRuntime) newJob(path string, j jobFile, external *ExternalResultK
 
 // serializeRequests writes the create's items, before the sealing key is
 // fetched, so that no code of the caller's runs between the final decision to
-// seal and the seal of the last item. It stops at the first item that takes the
-// body past the create's limit whatever the key is: the sealer then says how
-// many fit. It returns the items written so far with an error too, for the
-// caller to clear.
-func serializeRequests(requests []BatchRequest) ([][]byte, error) {
-	items := make([][]byte, 0, len(requests))
+// seal and the seal of the last item. With each item goes the custom_id it was
+// written with, since that code may change the caller's requests meanwhile. It
+// stops at the first item that takes the body past the create's limit whatever
+// the key is: the sealer then says how many fit. It returns the items written
+// so far with an error too, for the caller to clear.
+func serializeRequests(requests []BatchRequest) (items [][]byte, customIDs []string, err error) {
+	items, customIDs = make([][]byte, 0, len(requests)), make([]string, 0, len(requests))
 	size := 0
 	for i, request := range requests {
 		item, err := serializeRequest(request, int64(i))
 		if err != nil {
-			return items, err
+			return items, customIDs, err
 		}
-		items = append(items, item)
+		items, customIDs = append(items, item), append(customIDs, request.CustomID)
 		if size += sealedfmt.SealedRequestSize(len(item)); size > sealedfmt.MaxCreateBytes {
 			break
 		}
 	}
-	return items, nil
+	return items, customIDs, nil
 }
 
 // serializeRequest writes one compact create item.
@@ -711,7 +725,7 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 		return nil, requestError("invalid_request", "a batch needs 1 to "+strconv.Itoa(sealedfmt.MaxRequests)+" requests", -1, nil)
 	}
 	// What can wait comes first: the caller's own code may run here.
-	items, err := serializeRequests(req.Requests)
+	items, customIDs, err := serializeRequests(req.Requests)
 	defer func() {
 		for _, item := range items {
 			clear(item)
@@ -742,6 +756,12 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 	if _, err := rand.Read(wanted.SealID[:]); err != nil {
 		return nil, requestError("no_randomness", "the operating system gave no randomness for the seal id", -1, err)
 	}
+	// The random part of the files' temporary names is drawn here for the
+	// same reason: a program can put its own code in place of rand.Reader.
+	suffix, err := newSuffix()
+	if err != nil {
+		return nil, requestError("no_randomness", "the operating system gave no randomness for a temporary name", -1, err)
+	}
 	// Nothing is sealed, written or sent before every check has passed, and
 	// the final decision after them.
 	started, err := r.startSeal(ctx, wanted, suites)
@@ -760,14 +780,10 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 			SealNotAfter: sealing.SealNotAfter, OpenNotAfter: sealing.OpenNotAfter},
 		KeyEvidence: sealing.Evidence, State: SealedStateSealed, Body: filepath.Base(bodyPath), Replaces: replaced,
 	}
-	if !req.OmitCustomIDs {
-		job.CustomIDs = make([]string, len(req.Requests))
-		for i, request := range req.Requests {
-			if !utf8.ValidString(request.CustomID) {
-				return nil, requestError("invalid_request", "a request needs a custom_id of valid UTF-8", int64(i), nil)
-			}
-			job.CustomIDs[i] = request.CustomID
-		}
+	// A batch over the limit has fewer, and is refused before its job file is
+	// written.
+	if !req.OmitCustomIDs && len(customIDs) == len(req.Requests) {
+		job.CustomIDs = customIDs
 	}
 	// The job file's bytes are read back before either file is written: a
 	// job that would not reopen as itself leaves nothing behind and sends
@@ -778,7 +794,7 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 	}
 	block := sealedfmt.SealBlock{Suite: header.Suite, KeyID: header.KeyID, Enc: enc, SealID: header.SealID,
 		ResultSuite: header.ResultSuite, ResultKey: header.ResultKey, Count: header.Count}
-	err = writeNewFile(bodyPath, func(w io.Writer) error {
+	err = writeNewFile(bodyPath, suffix, func(w io.Writer) error {
 		return sealedfmt.WriteCreateItems(func(part []byte) error {
 			_, err := w.Write(part)
 			return err
@@ -795,7 +811,7 @@ func (r *sealedRuntime) create(ctx context.Context, req SealedBatchRequest) (*Se
 		}
 		return nil, jobFileError("body_unwritable", "the sealed body cannot be written beside the job file", bodyPath, err)
 	}
-	if err := writeNewFile(jobPath, func(w io.Writer) error {
+	if err := writeNewFile(jobPath, suffix, func(w io.Writer) error {
 		_, err := w.Write(encoded)
 		return err
 	}); err != nil {

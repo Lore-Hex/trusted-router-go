@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -13,9 +14,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,6 +346,29 @@ func TestTheTrustFetchesCarryNothingOfTheCaller(t *testing.T) {
 	}
 }
 
+// A base URL can hold a user and a password, which net/http sends where a
+// request has no other credential. The GET of the sealing key does not send
+// them, and the create goes to the same address as before.
+func TestTheSealingKeyIsFetchedWithoutTheUserOfTheAddress(t *testing.T) {
+	w := newTrustedWorld(t)
+	w.runtime.client.baseURL = strings.Replace(w.runtime.client.baseURL, "://", "://user:placeholder@", 1)
+	if _, err := w.create(context.Background(), w.path("user.sealed.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range w.s.requests() {
+		want := "Bearer " + standInAPIKey
+		if request.path == sealingKeyPath {
+			want = ""
+		}
+		if got := request.header.Get("Authorization"); got != want {
+			t.Errorf("%s %s was sent another authorization than %q", request.method, request.path, want)
+		}
+	}
+	if w.keyFetches() != 1 || len(w.s.posts()) != 1 {
+		t.Errorf("the key was fetched %d times, and %d creates were sent", w.keyFetches(), len(w.s.posts()))
+	}
+}
+
 // A clock that the test sets: one time for each reading, and the last one
 // from then on.
 func scriptedClock(times ...int64) func() time.Time {
@@ -383,6 +409,64 @@ func TestTheRequestsAreSerializedBeforeTheKeyIsFetched(t *testing.T) {
 type callersBody func()
 
 func (b callersBody) MarshalJSON() ([]byte, error) { b(); return []byte("{}"), nil }
+
+// That code can change the caller's requests while they are serialized. The
+// job file has the custom_id that each was sealed with.
+func TestTheJobFileHasTheCustomIDsThatWereSealed(t *testing.T) {
+	w := newTrustedWorld(t)
+	path := w.path("ids.sealed.json")
+	request := w.request(path)
+	requests := []BatchRequest{{CustomID: "one", Body: map[string]any{}}, {CustomID: "two"}, {CustomID: "three", Body: map[string]any{}}}
+	requests[1].Body = callersBody(func() {
+		requests[0].CustomID, requests[1].CustomID, requests[2].CustomID = "changed", "changed", "changed in time"
+	})
+	request.Requests = requests
+	if _, err := (&Batches{client: w.runtime.client, runtime: w.runtime}).Create(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	job := readJob(t, path)
+	var sealed []string
+	for _, item := range w.s.job(job.BatchID).requests {
+		sealed = append(sealed, documentText(documentObject(item)["custom_id"]))
+	}
+	if want := []string{"one", "two", "changed in time"}; !slices.Equal(sealed, want) || !slices.Equal(job.CustomIDs, want) {
+		t.Errorf("sealed %q, and the job file has %q", sealed, job.CustomIDs)
+	}
+}
+
+// watchedRandom is a program's own source of randomness. It reports each
+// reading while watch is set.
+type watchedRandom struct {
+	io.Reader
+	watch  atomic.Bool
+	report func()
+}
+
+func (r *watchedRandom) Read(p []byte) (int, error) {
+	if r.watch.Load() {
+		r.report()
+	}
+	return r.Reader.Read(p)
+}
+
+// A program can put its own code in place of rand.Reader. It does not run
+// either from the first fetch of the key's evidence until the batch is sent.
+func TestNoRandomnessIsReadAfterTheKeyIsFetched(t *testing.T) {
+	w := newTrustedWorld(t)
+	before := rand.Reader
+	defer func() { rand.Reader = before }()
+	source := &watchedRandom{Reader: before, report: func() { t.Errorf("read at\n%s", debug.Stack()) }}
+	rand.Reader = source
+	w.network.onFetch = func(string) { source.watch.Store(true) }
+	sent := false
+	w.s.onCreate = func([]byte) { sent = source.watch.Swap(false) }
+	if _, err := w.create(context.Background(), w.path("random.sealed.json")); err != nil {
+		t.Fatal(err)
+	}
+	if !sent {
+		t.Error("the source was not watched until the batch was sent")
+	}
+}
 
 // What expires between a key's check and the decision is caught there, before
 // anything is sealed: the key step then runs once more, from the GET.

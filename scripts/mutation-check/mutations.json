@@ -211,6 +211,62 @@
     "go": "go1.26"
   },
   {
+    "name": "sealing-key-address-user",
+    "file": "batches_sealed.go",
+    "before": "withoutUser(r.client.apiRoot())+sealingKeyPath",
+    "after": "r.client.apiRoot()+sealingKeyPath",
+    "test": "TestTheSealingKeyIsFetchedWithoutTheUserOfTheAddress",
+    "go": "go1.26"
+  },
+  {
+    "name": "sealed-custom-ids",
+    "file": "batches_sealed.go",
+    "before": "append(customIDs, request.CustomID)",
+    "after": "append(customIDs, requests[i].CustomID)",
+    "test": "TestTheJobFileHasTheCustomIDsThatWereSealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "temporary-names-first",
+    "file": "batches_sealed.go",
+    "before": "\terr = writeNewFile(bodyPath, suffix, func",
+    "after": "\tsuffix, _ = newSuffix()\n\terr = writeNewFile(bodyPath, suffix, func",
+    "test": "TestNoRandomnessIsReadAfterTheKeyIsFetched",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-of-another-suite",
+    "file": "batches_document.go",
+    "before": "if _, known := sealedfmt.PublicKeySize(suite); !known {",
+    "after": "if false {",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-of-a-known-suite",
+    "file": "batches_document.go",
+    "before": "err != nil || own != keyID",
+    "after": "err != nil || own == \"\"",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-without-a-suite",
+    "file": "batches_document.go",
+    "before": " || suite == \"\"",
+    "after": "",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
+    "name": "job-file-key-id-form",
+    "file": "batches_document.go",
+    "before": " || !lowercaseHex(keyID, 32)",
+    "after": "",
+    "test": "TestSavedDocumentMayHaveAKeyOfAnotherSuite",
+    "go": "go1.26"
+  },
+  {
     "name": "answer-size-decoded",
     "file": "internal/sealedtrust/answer.go",
     "before": "if len(answer) > maxAnswerBytes {",

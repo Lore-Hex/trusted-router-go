@@ -351,6 +351,10 @@ func TestAtTheEdgeOfEachRule(t *testing.T) {
 		}},
 		{"an epoch that is not preferred", inDocument(false, "epochs", 1, "preferred")},
 		{"a suite it does not know", inDocument("another", "epochs", 0, "keys", 0, "suite")},
+		{"a key of a suite it does not know beside its own two", func(e *evidence) {
+			epoch := at(e.document, "epochs", 0)
+			epoch["keys"] = append(epoch["keys"].([]any), object{"key_id": hex.EncodeToString(make([]byte, 16)), "suite": "another", "public_key": []byte{1}})
+		}},
 		{"a list of 16 KiB in a bundle of 64 KiB", func(e *evidence) {
 			e.listText, e.bundle = padded(16<<10), padded(64<<10)
 		}},

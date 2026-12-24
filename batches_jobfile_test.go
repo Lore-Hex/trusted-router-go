@@ -246,7 +246,7 @@ func TestFilesAreWrittenOwnerOnlyAtOnceAndNeverInPlaceOfAnother(t *testing.T) {
 	write := func(data string) func(io.Writer) error {
 		return func(w io.Writer) error { _, err := io.WriteString(w, data); return err }
 	}
-	if err := writeNewFile(path, write("first")); err != nil {
+	if err := writeNewFile(path, "1", write("first")); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
@@ -254,7 +254,7 @@ func TestFilesAreWrittenOwnerOnlyAtOnceAndNeverInPlaceOfAnother(t *testing.T) {
 			t.Errorf("the file's mode is %v", info.Mode())
 		}
 	}
-	err := writeNewFile(path, write("second"))
+	err := writeNewFile(path, "2", write("second"))
 	if e := asSealedError(t, err); e.Reason != "job_file_exists" || !errors.Is(err, fs.ErrExist) {
 		t.Errorf("a file written in place of another: %+v", e)
 	}
@@ -263,7 +263,7 @@ func TestFilesAreWrittenOwnerOnlyAtOnceAndNeverInPlaceOfAnother(t *testing.T) {
 	}
 	// A fill that fails leaves nothing behind.
 	failing := errors.New("sealing stopped")
-	if err := writeNewFile(filepath.Join(dir, "b.sealed.body"), func(io.Writer) error { return failing }); !errors.Is(err, failing) {
+	if err := writeNewFile(filepath.Join(dir, "b.sealed.body"), "3", func(io.Writer) error { return failing }); !errors.Is(err, failing) {
 		t.Errorf("a failed fill: %v", err)
 	}
 	// A state write replaces the file at once and leaves no temporary file.
@@ -310,6 +310,42 @@ func TestJobFileTextsAreWrittenAsThePythonSDKWritesThem(t *testing.T) {
 		if got := string(appendJSONText(nil, value)); got != python {
 			t.Errorf("%q is written %s, Python writes %s", value, got, python)
 		}
+	}
+}
+
+// The key of a suite that this client does not know is left alone, as the
+// sealing key's check leaves it. One of a suite that it knows has to match its
+// id, whether or not the job was sealed to it.
+func TestSavedDocumentMayHaveAKeyOfAnotherSuite(t *testing.T) {
+	zeros := strings.Repeat("0", 32)
+	for _, test := range []struct {
+		name string
+		key  map[string]any
+		kept bool
+	}{
+		{"another suite", map[string]any{"key_id": zeros, "suite": "another", "public_key": []byte{1}}, true},
+		{"another suite without a key id", map[string]any{"suite": "another", "public_key": []byte{1}}, false},
+		{"another suite without a key", map[string]any{"key_id": zeros, "suite": "another"}, false},
+		{"no suite", map[string]any{"key_id": zeros, "public_key": []byte{1}}, false},
+		{"a known suite with another key id", map[string]any{"key_id": zeros, "suite": sealedfmt.SuiteX25519, "public_key": make([]byte, 32)}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			job := vectorJob(t)
+			var document map[string]any
+			if err := json.Unmarshal(job.KeyEvidence.Document, &document); err != nil {
+				t.Fatal(err)
+			}
+			epoch := document["epochs"].([]any)[0].(map[string]any)
+			epoch["keys"] = append(epoch["keys"].([]any), test.key)
+			var err error
+			if job.KeyEvidence.Document, err = json.Marshal(document); err != nil {
+				t.Fatal(err)
+			}
+			// The job file is read back before it is written.
+			if _, err := jobFileBytes(job); (err == nil) != test.kept {
+				t.Errorf("the job file is kept: %v, want %v: %v", err == nil, test.kept, err)
+			}
+		})
 	}
 }
 

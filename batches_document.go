@@ -21,8 +21,7 @@ func (j jobFile) matchesDocument(header sealedfmt.Header) bool {
 		return false
 	}
 	list := documentObject(document["custody_list"])
-	digest := documentText(list["sha256"])
-	if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 || digest != strings.ToLower(digest) ||
+	if !lowercaseHex(documentText(list["sha256"]), 64) ||
 		documentTime(list["issued_at"]) < 0 || documentTime(document["as_of"]) < 0 {
 		return false
 	}
@@ -67,10 +66,15 @@ func (j jobFile) matchesDocument(header sealedfmt.Header) bool {
 		}
 		for _, entry := range keys {
 			key := documentObject(entry)
-			suite := documentText(key["suite"])
+			suite, keyID := documentText(key["suite"]), documentText(key["key_id"])
 			public, ok := sealedfmt.DecodeBase64(documentText(key["public_key"]))
-			keyID, err := sealedfmt.KeyID(suite, public)
-			if !ok || err != nil || keyID != documentText(key["key_id"]) {
+			if !ok || suite == "" || !lowercaseHex(keyID, 32) {
+				return false
+			}
+			if _, known := sealedfmt.PublicKeySize(suite); !known {
+				continue // A key that this client can neither use nor judge.
+			}
+			if own, err := sealedfmt.KeyID(suite, public); err != nil || own != keyID {
 				return false
 			}
 			if id == j.Epoch.ID && suite == header.Suite && keyID == header.KeyID &&
@@ -98,6 +102,12 @@ func documentText(raw json.RawMessage) string {
 		return ""
 	}
 	return value
+}
+
+// lowercaseHex reports whether text is this many lowercase hex digits.
+func lowercaseHex(text string, digits int) bool {
+	_, err := hex.DecodeString(text)
+	return err == nil && len(text) == digits && text == strings.ToLower(text)
 }
 
 // Document times are unsigned integers through 2^53. Return -1 for a
