@@ -273,10 +273,12 @@ mutate a request after the SDK's final header scrub.
 ## Python `batches.py` (sealed batches, a preview)
 
 This preview covers managed encrypted batches for the gateway's four batch
-endpoints. Finished results are readable for 28 days from `ended_at`. Partial
+endpoints, and sealed Pool orders on all of them but `/v1/embeddings`. Finished
+results are readable for 28 days from `ended_at`, or 25 for a Pool order. Partial
 reads and deletion methods remain in the SDKs for compatibility and are
-unavailable in this preview. The job file uses the shared test vectors.
-Cross-SDK checks are still pending.
+unavailable in this preview. The job file uses the shared test vectors, and both
+clients read two Pool jobs that the gateway's own code made. Cross-SDK checks are
+still pending.
 
 The six checks of the sealing key and the final decision to seal follow the
 Python client. Every case of the shared vectors ends in both with the same step
@@ -286,7 +288,7 @@ covers may be refused with another reason.
 | Python symbol | Go symbol | Notes |
 | --- | --- | --- |
 | `client.batches` | `Client.Batches` | A method returning `*Batches`. |
-| `Batches.create(endpoint=, model=, requests=, job_file=, ...)` | `Batches.Create` with `SealedBatchRequest` | `keep_custom_ids=False` is `OmitCustomIDs`; `replaces=` is `Replaces`; `timeout=` is `Timeout`. |
+| `Batches.create(endpoint=, model=, requests=, job_file=, ...)` | `Batches.Create` with `SealedBatchRequest` | `keep_custom_ids=False` is `OmitCustomIDs`; `replaces=` is `Replaces`; `timeout=` is `Timeout`. `pool=` is `Pool`, of the type `BatchPoolTerms`: an empty `OnDeadline` or `MinPrivacy` is left out, where Python refuses an empty term. |
 | `Batches.create(job_file=)` alone | `Batches.Resend` | Sends the stored body again; a call of its own in Go. |
 | `Batches.open` | `Batches.Open` | No network. |
 | `Batches.create_unsealed`, `retrieve_unsealed`, `delete_unsealed` | `Batches.CreateUnsealed`, `RetrieveUnsealed`, `DeleteUnsealed` | Return the batch object as `map[string]any`. |

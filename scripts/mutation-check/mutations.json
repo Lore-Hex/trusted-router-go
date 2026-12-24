@@ -1513,5 +1513,69 @@
     "test": "TestARefreshThatDoesNotHoldFails",
     "dir": "sealed",
     "go": "go1.26"
+  },
+  {
+    "name": "read-window-of-a-pool-order",
+    "file": "batches_sealed.go",
+    "before": "\t\tdays = \"25\"\n",
+    "after": "\t\tdays = \"28\"\n",
+    "test": "TestAClosedReadWindowIsToldByTheKindOfBatch",
+    "go": "go1.26"
+  },
+  {
+    "name": "read-window-of-a-managed-batch",
+    "file": "batches_sealed.go",
+    "before": "\tdays := \"28\"\n",
+    "after": "\tdays := \"25\"\n",
+    "test": "TestAClosedReadWindowIsToldByTheKindOfBatch",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-privacy-left-out",
+    "file": "internal/sealedfmt/header.go",
+    "before": "DefaultMinPrivacy = \"confidential\"",
+    "after": "DefaultMinPrivacy = \"open\"",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-several-runs",
+    "file": "internal/sealedfmt/client.go",
+    "before": "\t\tif runs, err = KeptRuns(s.Kept, count); err != nil {\n\t\t\treturn Summary{}, nil, refuse(1, -1, err)\n\t\t}\n",
+    "after": "\t\tif runs, err = KeptRuns(s.Kept, count); err != nil {\n\t\t\treturn Summary{}, nil, refuse(1, -1, err)\n\t\t}\n\t\tfor i := range runs {\n\t\t\truns[i] = runs[0]\n\t\t}\n",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-answers-in-order",
+    "file": "internal/sealedfmt/client.go",
+    "before": "slices.SortFunc(placed, func",
+    "after": "slices.SortFunc(placed[:0], func",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-read-header",
+    "file": "batches_sealed.go",
+    "before": "return map[string]string{sealedHeaderName: header, sealedEncName: enc}",
+    "after": "return map[string]string{sealedHeaderName: enc, sealedEncName: enc}",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-read-enc",
+    "file": "batches_sealed.go",
+    "before": "return map[string]string{sealedHeaderName: header, sealedEncName: enc}",
+    "after": "return map[string]string{sealedHeaderName: header, sealedEncName: header}",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
+  },
+  {
+    "name": "gateway-pool-job-running-receipt",
+    "file": "batches_sealed.go",
+    "before": "\t\t\tstatus.ReceiptVerified = true\n",
+    "after": "\t\t\tstatus.ReceiptVerified = false\n",
+    "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
+    "go": "go1.26"
   }
 ]

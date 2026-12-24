@@ -1148,7 +1148,7 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 		case outcomeNotTaken:
 			return jobFile{}, notTaken(path, fresh && attempt == 1)
 		case outcomeStopped, outcomeGone:
-			return jobFile{}, stopped(outcome, reply, path)
+			return jobFile{}, stopped(outcome, reply, path, view.batch.ID)
 		}
 		wait := pauseFor(outcome.retryAfter, pause)
 		pause = min(pause*2, sealedLastPause)
@@ -1184,13 +1184,21 @@ const sealedKeyLostMessage = "The gateway reports that the sealing key was lost 
 	"after confirming the loss, submit a new batch with a new job file. " +
 	"The SDK will not resubmit automatically."
 
-const sealedExpiredMessage = "The 28-day read window from ended_at has closed. The gateway no longer serves " +
-	"the results. Keep the job file and any results you saved."
+// sealedExpiredMessage is what 410 batch_expired says of a batch, by its
+// kind: a Pool order can be read for 25 days, the other sealed batches for 28.
+func sealedExpiredMessage(batchID string) string {
+	days := "28"
+	if sealedfmt.IsPoolBatch(batchID) {
+		days = "25"
+	}
+	return "The " + days + "-day read window from ended_at has closed. The gateway no longer serves " +
+		"the results. Keep the job file and any results you saved."
+}
 
 // stopped: the gateway said no, and sending the same body again would not
 // help now. After an answer about a key, an access, a route or a size limit
 // on the way, the same bytes may go through later.
-func stopped(outcome createOutcome, reply *sealedReply, path string) error {
+func stopped(outcome createOutcome, reply *sealedReply, path, batchID string) error {
 	status := statusOf(reply)
 	hint := ""
 	if status == http.StatusGone {
@@ -1198,7 +1206,7 @@ func stopped(outcome createOutcome, reply *sealedReply, path string) error {
 		case "sealing_key_lost":
 			hint = " " + sealedKeyLostMessage
 		case "batch_expired":
-			hint = " " + sealedExpiredMessage
+			hint = " " + sealedExpiredMessage(batchID)
 		}
 	}
 	again := "sending the same body again would not help, and the SDK does not seal again by itself."
@@ -1339,7 +1347,7 @@ func gone(reply *sealedReply, job jobFile) error {
 	case reply.status == http.StatusGone && code == "batch_deleted":
 		return readError(SealedOutcomeDeleted, code, "the batch was deleted; its answers are gone", reply.status, nil)
 	case reply.status == http.StatusGone && code == "batch_expired":
-		return readError(SealedOutcomeExpired, code, sealedExpiredMessage, reply.status, nil)
+		return readError(SealedOutcomeExpired, code, sealedExpiredMessage(job.BatchID), reply.status, nil)
 	case reply.status == http.StatusGone && code == "sealing_key_lost":
 		return readError(SealedOutcomeKeyLost, code, sealedKeyLostMessage, reply.status, nil)
 	case reply.status == http.StatusNotFound && job.State == SealedStateAccepted:

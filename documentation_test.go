@@ -86,7 +86,7 @@ func fragmentProgram(t *testing.T, code string) string {
 	imports := map[string]string{"trustedrouter": modulePath, "context": "context"}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if s, ok := n.(*ast.SelectorExpr); ok {
-			if id, ok := s.X.(*ast.Ident); ok && (id.Name == "fmt" || id.Name == "errors") {
+			if id, ok := s.X.(*ast.Ident); ok && (id.Name == "fmt" || id.Name == "errors" || id.Name == "time") {
 				imports[id.Name] = id.Name
 			}
 		}

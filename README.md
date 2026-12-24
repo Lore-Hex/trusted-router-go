@@ -309,11 +309,11 @@ pass those unchanged bytes to `VerifyReceipt`.
 ## Managed encrypted batches (preview)
 
 This preview covers the gateway's four batch endpoints: `/v1/chat/completions`,
-`/v1/responses`, `/v1/messages` and `/v1/embeddings`. Sealed Pool jobs are
-outside the preview: the gateway refuses a sealed create with `Pool` terms
-(`sealed_pool_unavailable`). It also refuses one for an orchestration model,
-such as Fusion (`sealed_model_unavailable`), and an item whose body asks for
-such a model or tool, or for web search, fails and is not charged.
+`/v1/responses`, `/v1/messages` and `/v1/embeddings`. The first three also take
+[sealed Pool orders](#sealed-pool-orders). For now the gateway refuses a sealed
+create for an orchestration model, such as Fusion (`sealed_model_unavailable`).
+An item whose body asks for such a model or tool, or for web search, fails and
+is not charged (in a Pool order, the gateway refuses the whole batch).
 
 While the gateway does not take sealed batches from your account, `Create` says
 so: a `SealedBatchError` with the outcome `SealedOutcomeNotTaken` on the first
@@ -430,12 +430,12 @@ job has ended, `Status` is the checked summary's. `RequestCounts` is not signed
 then either; `Summary` has the signed counts.
 
 **Save finished results before the deadline.** `Results` yields the answers in
-request order. The 28-day read window starts at `ended_at` in the signed final
-summary. At or after the cutoff, the gateway returns `410 batch_expired` while
-the summary is present. Once the summary is gone, neither status nor results are
-guaranteed. Each stored object becomes eligible for removal 30 days after its
-own write. Removal time can vary. The preview serves complete results only and
-has no owner deletion operation.
+request order. The read window is 28 days, or 25 for a Pool order, and starts at
+`ended_at` in the signed final summary. At or after the cutoff, the gateway
+returns `410 batch_expired` while the summary is present. Once the summary is
+gone, neither status nor results are guaranteed. Each stored object becomes
+eligible for removal 30 days after its own write. Removal time can vary. The
+preview serves complete results only and has no owner deletion operation.
 
 **If you receive `410 sealing_key_lost`**, keep the job file and any saved
 body private. As the owner, contact support with the batch ID to request
@@ -452,6 +452,116 @@ protection against a later quantum computer, and nothing else.
 
 With a Go older than 1.26 every sealed call returns
 `ErrSealedBatchesUnavailable`.
+
+### Sealed Pool orders
+
+With `Pool` terms, a sealed batch is an order in TrustedRouter's Pool: it waits
+for capacity at your price, and runs on confidential providers only. The
+[Pool page](https://trustedrouter.com/docs/pool#sealed-pool) has all the terms,
+and says what a Pool batch may contain. For a request that it may not contain,
+the gateway refuses the whole batch. If the signed detail can be opened, the
+error has the outcome `SealedOutcomeRejected` and the request's `Index`. A
+result key kept elsewhere has to be passed again for that when `Resend` sends a
+stored body.
+
+```go
+job, err := client.Batches().Create(ctx, trustedrouter.SealedBatchRequest{
+	Endpoint: "/v1/chat/completions", // or /v1/responses, or /v1/messages
+	Model:    "professional",         // the grade: advanced, professional or efficient
+	Pool:     &trustedrouter.BatchPoolTerms{MaxPrice: "85%", FinishWithin: "4h", OnDeadline: "cancel"},
+	Requests: []trustedrouter.BatchRequest{{CustomID: "a", Body: map[string]any{
+		"messages": []map[string]any{{"role": "user", "content": "hi"}}, "max_tokens": 512}}},
+	JobFile: "summary.sealed.json",
+})
+if err != nil {
+	panic(err)
+}
+ended, err := job.Wait(ctx, 30*time.Hour) // it runs for at most 4 + 25 hours
+if err != nil {
+	panic(err)
+}
+fmt.Println(ended.Status, ended.Summary.Usage.CostMicrodollars)
+for result, err := range job.Results(ctx, nil) { // each has a Response or an Error
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(result.CustomID, string(result.Response), string(result.Error))
+}
+```
+
+For now the gateway takes these terms. The SDK sends them as you give them, and
+none that you leave empty:
+
+- `MaxPrice` is a percentage from `"0.01%"` to `"10000%"`.
+- `FinishWithin` is from 60 seconds to three days (`"90s"` or `"3d"`, say), and
+  not `"instant"`. It counts from when the order is placed, which can be up to
+  an hour after the create.
+- `OnDeadline` has to be given, as `"cancel"`. Left empty, it means `"spot"`,
+  which a sealed order cannot have. At the deadline the gateway asks for the
+  order to be cancelled, and nothing runs at the ordinary price. What was
+  matched before the order closed can still run and be charged.
+- `MinPrivacy` is `"confidential"`, or left empty.
+
+`Create` refuses terms without a valid form (no `MaxPrice`, say) before anything
+is sealed or sent, with the kind `SealedErrorRequest`. A term that the gateway
+does not take ends it with the outcome `SealedOutcomeStopped`. The terms are
+part of what was sealed: to change one, create a new batch with a new job file.
+
+The `Reason` `sealed_pool_unavailable` can be about a term. It can also mean
+that the gateway takes no sealed Pool orders from your account now, and then it
+is the answer to a repeated create too. So if the body may have been sent
+before, an order may exist: `Refresh` the job, once no other call is working on
+its job file.
+
+The results come all together, once the job has ended. With an active API key,
+and unless the sealing key or an answer was lost or the time for reading is
+over, `Wait` returns whichever way the order ends, and `Results` has a signed
+answer for every request:
+
+- `completed`: every request has its answer, which can still be an error.
+- `expired`: when the job was ended, at least one request had no kept answer.
+  Each of these gets the error `batch_item_not_run`. A request that was never
+  matched is not charged. In rare cases a request ran and was charged, and its
+  answer was lost: a charge can then be given back (below).
+- `failed`: the gateway recorded a refusal. With too little credit, which
+  `Create` does not check, the error is `pool_insufficient_balance` for every
+  request. Any other refusal, of a key with a spend cap for example, has its own
+  code there. If the gateway first records that the time to place the order is
+  over (one hour from the create, or `FinishWithin` if that is shorter), the job
+  ends as `expired`. Neither costs anything.
+
+An order runs for at most `FinishWithin` and 25 hours, counted from the create.
+The summary normally comes right after the order's end, and later if the gateway
+was interrupted. When `Wait` runs out of time, call it again on the same job.
+
+To try again, seal only the requests that you still need, as a new batch with a
+new job file. What was charged already can be charged again.
+
+The worst case at your `MaxPrice` is held from your credits when the order is
+placed. You are charged for the tokens that ran, at the price of the round that
+ran them, and the rest of the hold is released when the order is final.
+Disabling the API key does not cancel an order, but `Refresh`, `Wait` and
+`Results` can then fail.
+
+[What stays visible](https://trustedrouter.com/docs/batch#sealed-batches) to
+TrustedRouter is as for every sealed batch. Besides that, the exchange, which
+matches the orders, sees the grade, your `MaxPrice` and `FinishWithin`, and for
+each request the length of its body in bytes and its output cap. It never sees
+the requests. The provider that runs a request sees that request and its answer.
+Privatemode gets none for now.
+
+Save the results early. Reading ends 25 days after `ended_at`, and `ended_at`
+can lie before you could first read them.
+
+Within a year after the create, the workspace's owner can ask support to give a
+charge back as credit, which comes once the order is final. If a request that
+was charged has an error as its answer, send the batch ID and the `Index` of
+every request whose answer is an error. Pool does not charge each request by
+itself, so the amount is agreed with you. If the results could not be read in
+the time for reading, because the sealing key was lost, an answer is gone for
+good, or the results came only when that time was over, the batch ID is enough,
+and the whole charge is given back. One read that broke off does not show that
+an answer is gone. Never send the job file, a key or any content.
 
 ### What `Create` checks before it seals
 

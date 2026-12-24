@@ -19,6 +19,13 @@
   today's unsealed batches, with every Go. `PartialResults`, `Delete` and
   `DeleteUnsealed` are kept for compatibility only: the preview serves complete
   results only, and the gateway has no route that deletes a batch.
+- Sealed Pool orders are part of the preview: `Create` with `Pool` terms, on
+  `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, with a grade as the
+  model. For now a sealed order takes a `FinishWithin` from 60 seconds to three
+  days, `OnDeadline` `"cancel"`, which has to be given, and confidential
+  providers only. Its results can be read for 25 days after `ended_at`, those of
+  the other sealed batches for 28. The README says how such an order ends, what
+  it costs and what stays visible.
 - `Create` makes all six checks of the sealing key before it seals: the
   answer's form and limits, the attestation token with Google's key set, the
   token's binding of the key document, the signed custody list (both trust hosts
@@ -39,7 +46,8 @@
   Go 1.26 and brings Sigstore's library, which this module does not.
 - The sealed batch formats are a port of the gateway's own, checked against
   the shared vectors, which `scripts/sync-sealed-vectors` copies from a
-  commit of the gateway repository and records. CI runs them on Go 1.26.
+  commit of the gateway repository and records. Two of them are Pool jobs that
+  the gateway's own code made. CI runs them on Go 1.26.
 
 ## 0.7.0
 
