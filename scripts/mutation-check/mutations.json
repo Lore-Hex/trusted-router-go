@@ -1326,6 +1326,42 @@
     "go": "go1.26"
   },
   {
+    "name": "refresh-expired-timestamp",
+    "file": "sealed/refresh.go",
+    "before": " && !timestamp.Signed.IsExpired(verified.RefTime) {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-expired-snapshot",
+    "file": "sealed/refresh.go",
+    "before": " && !snapshot.Signed.IsExpired(verified.RefTime) {",
+    "after": " {",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-timestamp-by-another-time",
+    "file": "sealed/refresh.go",
+    "before": "timestamp.Signed.IsExpired(verified.RefTime)",
+    "after": "timestamp.Signed.IsExpired(time.Now())",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
+    "name": "refresh-snapshot-by-another-time",
+    "file": "sealed/refresh.go",
+    "before": "snapshot.Signed.IsExpired(verified.RefTime)",
+    "after": "snapshot.Signed.IsExpired(time.Now())",
+    "test": "TestARefreshNeverGoesBack",
+    "dir": "sealed",
+    "go": "go1.26"
+  },
+  {
     "name": "refresh-refused-is-seen",
     "file": "sealed/refresh.go",
     "before": "func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {\n",

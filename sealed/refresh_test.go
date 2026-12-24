@@ -134,6 +134,19 @@ func (r *repository) publish() {
 	r.files["/timestamp.json"] = signed(r.t, timestamp, cmp.Or(r.own[metadata.TIMESTAMP], r.signer))
 }
 
+// expire publishes the same versions again, with one file that has already
+// expired.
+func (r *repository) expire(file string) {
+	r.t.Helper()
+	current := r.expires
+	r.expires = time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	r.publish()
+	expired := r.files[file]
+	r.expires = current
+	r.publish()
+	r.files[file] = expired
+}
+
 func (r *repository) fetch(ctx context.Context, url string, limit int64) (int, []byte, error) {
 	path, ok := strings.CutPrefix(url, repositoryURL)
 	if !ok {
@@ -298,7 +311,9 @@ func TestARefreshThatDoesNotHoldFails(t *testing.T) {
 			r.files[targetOf(r)] = bytes.Replace(r.target, []byte("{"), []byte(" "), 1)
 		}, versions{1, 1, 1, 1, 1}},
 		{"a trusted root that is none", republished(func(r *repository) { r.target = []byte("{}") }), versions{1, 1, 1, 1, 1}},
-		{"expired metadata", republished(func(r *repository) { r.expires = time.Now().Add(-time.Hour).UTC().Truncate(time.Second) }), versions{1, 1, 1, 0, 0}},
+		{"a timestamp that has expired", func(r *repository) { r.expire("/timestamp.json") }, versions{1, 0, 0, 0, 0}},
+		{"a snapshot that has expired", func(r *repository) { r.expire("/1.snapshot.json") }, versions{1, 1, 1, 0, 0}},
+		{"metadata of the targets that has expired", func(r *repository) { r.expire("/1.targets.json") }, versions{1, 1, 1, 1, 0}},
 		{"metadata of other keys", republished(func(r *repository) { r.signer = newSigner(r.t) }), versions{1, 0, 0, 0, 0}},
 		{"a next root that the last one's keys did not sign", republished(func(r *repository) {
 			other := newSigner(r.t)
@@ -494,6 +509,70 @@ func TestARefreshNeverGoesBack(t *testing.T) {
 		}
 		saw(t, s, versions{1, 6, 6, 5, 5})
 		taken(t, r, s, 7, 7, 6)
+	})
+	// expired publishes versions of which one file has expired before it is
+	// fetched. The updater holds that file, refuses it, and does not store it.
+	expired := func(t *testing.T, r *repository, s *source, file string, timestamp, snapshot, targets int64) {
+		t.Helper()
+		r.at(timestamp, snapshot, targets)
+		r.expire(file)
+		if _, err := r.refresh(s); !errors.Is(err, &metadata.ErrExpiredMetadata{}) || !strings.HasSuffix(r.seen[len(r.seen)-1], file) {
+			t.Fatalf("the refresh ended at %v: %v", r.seen, err)
+		}
+	}
+	t.Run("but not after a snapshot that had expired when it was fetched", func(t *testing.T) {
+		r, s := setUp(t)
+		expired(t, r, s, "/6.snapshot.json", 6, 6, 6)
+		saw(t, s, versions{1, 6, 6, 5, 5})
+		taken(t, r, s, 7, 7, 5)
+	})
+	// That timestamp had not expired: it counts, with the snapshot's version.
+	t.Run("after a timestamp that names an expired snapshot", func(t *testing.T) {
+		r, s := setUp(t)
+		expired(t, r, s, "/6.snapshot.json", 6, 6, 6)
+		refused(t, r, s, 5, 6, 5)
+		refused(t, r, s, 6, 5, 5)
+		refused(t, r, s, 7, 5, 5)
+		taken(t, r, s, 7, 6, 5)
+	})
+	t.Run("but not after a timestamp that had expired when it was fetched", func(t *testing.T) {
+		r, s := setUp(t)
+		expired(t, r, s, "/timestamp.json", 9, 9, 9)
+		saw(t, s, versions{1, 5, 5, 5, 5})
+		refused(t, r, s, 4, 5, 5)
+		refused(t, r, s, 6, 4, 5)
+		taken(t, r, s, 6, 6, 6)
+	})
+	// What held when it was fetched counts from then on, whatever expires.
+	t.Run("after metadata that held and has expired since", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, s := setUp(t)
+			taken(t, r, s, 6, 6, 6)
+			expired(t, r, s, "/7.snapshot.json", 7, 7, 9)
+			saw(t, s, versions{1, 7, 7, 6, 6})
+			time.Sleep(2 * time.Hour) // All of it has expired now, the root too.
+			r.expires = time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			r.addRoot(r.signer, r.signer)
+			refused(t, r, s, 6, 7, 6)
+			refused(t, r, s, 8, 8, 5)
+			taken(t, r, s, 8, 8, 6)
+		})
+	})
+	// The updater goes by the time at which the refresh began.
+	t.Run("after metadata that expired while the refresh ran", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, s := setUp(t)
+			r.expires = time.Now().Add(time.Second)
+			r.at(6, 6, 6)
+			slow := func(ctx context.Context, url string, limit int64) (int, []byte, error) {
+				time.Sleep(time.Minute)
+				return r.fetch(ctx, url, limit)
+			}
+			if _, err := s.refreshFrom(context.Background(), slow, repositoryURL, r.roots[0]); err != nil {
+				t.Fatal(err)
+			}
+			saw(t, s, versions{1, 6, 6, 6, 6})
+		})
 	})
 	t.Run("after metadata that was refused", func(t *testing.T) {
 		r, s := setUp(t)

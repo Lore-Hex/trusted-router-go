@@ -83,8 +83,9 @@ func (s *source) refreshFrom(ctx context.Context, fetch sigstorelink.Fetch, repo
 		return nil, err
 	}
 	refreshErr := refreshMetadata(update)
-	// What was verified is the least from now on, however the refresh ended:
-	// also where a file could not be had, its time was over or its caller left.
+	// What verified is the least from now on, however the refresh ended: also
+	// where a file could not be had, the refresh took too long or its caller
+	// left.
 	if err := s.seen.keep(update.GetTrustedMetadataSet()); err != nil {
 		return nil, err
 	}
@@ -139,25 +140,31 @@ func (f repositoryFetcher) DownloadFile(url string, limit int64, _ time.Duration
 }
 
 // seen is what this process verified of the repository's metadata: the newest
-// root, and the least version that each other role may have now. The framework
-// has a client keep them from one update to the next. The updater does it with
-// files in a cache, which this package does not have.
+// root, and the least version that each other top-level role may have now. The
+// framework has a client keep them from one update to the next. The updater
+// does it with files in a cache, which this package does not have. The versions
+// of delegated roles are not kept.
 //
-// The targets have two of them. named is the version that a verified snapshot
-// named: it is part of what is remembered of the snapshot, and there also
-// where the targets' own metadata could not be had. targets is the version of
-// that metadata itself, once it was fetched and verified.
+// The targets have two of them. named is the version of targets.json that a
+// verified snapshot named: it is part of what is remembered of the snapshot,
+// and there also where targets.json could not be had. targets is the version of
+// targets.json itself, once it was fetched and verified.
 type seen struct {
 	root                                metadata.RootType
 	timestamp, snapshot, named, targets int64
 }
 
 // keep holds what an update verified, as far as it came, against what was
-// seen before, and remembers it up to the first that is older. Under a new
-// version of the root a role with the same keys and threshold keeps its least
-// version, and one whose keys changed starts anew (with the timestamp's keys
-// the snapshot too): that is how the framework recovers from a lost key, which
-// may have signed far too high a version, of its own role or of one it names.
+// seen before, and remembers it up to the first that is older. It remembers
+// nothing of a timestamp or a snapshot that had already expired, by the time
+// that the updater goes by: the updater holds that file, but refuses it and
+// does not store it either.
+//
+// Under a new version of the root a role with the same keys and threshold keeps
+// its least version, and one whose keys changed starts anew (with the
+// timestamp's keys the snapshot too): that is how the framework recovers from a
+// lost key, which may have signed far too high a version, of its own role or of
+// one it names.
 func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 	root := verified.Root.Signed
 	if root.Version < s.root.Version {
@@ -175,7 +182,7 @@ func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 		}
 		s.root = root
 	}
-	if timestamp := verified.Timestamp; timestamp != nil {
+	if timestamp := verified.Timestamp; timestamp != nil && !timestamp.Signed.IsExpired(verified.RefTime) {
 		// The timestamp names the current snapshot. The updater takes no
 		// other, but may not have come as far as to fetch it.
 		snapshot := timestamp.Signed.Meta[metadata.SNAPSHOT+".json"]
@@ -184,9 +191,9 @@ func (s *seen) keep(verified trustedmetadata.TrustedMetadata) error {
 		}
 		s.timestamp, s.snapshot = timestamp.Signed.Version, snapshot.Version
 	}
-	// The updater also holds a snapshot that it refused, because it is not the
-	// one that the timestamp names. Nothing is learned from that.
-	if snapshot := verified.Snapshot; snapshot != nil && snapshot.Signed.Version == s.snapshot {
+	// The updater also holds a snapshot that it refused: one that the timestamp
+	// does not name, or that had expired. Nothing is learned from that.
+	if snapshot := verified.Snapshot; snapshot != nil && snapshot.Signed.Version == s.snapshot && !snapshot.Signed.IsExpired(verified.RefTime) {
 		targets := snapshot.Signed.Meta[metadata.TARGETS+".json"]
 		if targets == nil || targets.Version < s.named {
 			return errOlder
