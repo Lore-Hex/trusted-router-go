@@ -1558,7 +1558,7 @@
     "name": "gateway-pool-job-read-header",
     "file": "batches_sealed.go",
     "before": "return map[string]string{sealedHeaderName: header, sealedEncName: enc}",
-    "after": "return map[string]string{sealedHeaderName: enc, sealedEncName: enc}",
+    "after": "return map[string]string{sealedHeaderName: header[1:], sealedEncName: enc}",
     "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
     "go": "go1.26"
   },
@@ -1566,7 +1566,7 @@
     "name": "gateway-pool-job-read-enc",
     "file": "batches_sealed.go",
     "before": "return map[string]string{sealedHeaderName: header, sealedEncName: enc}",
-    "after": "return map[string]string{sealedHeaderName: header, sealedEncName: header}",
+    "after": "return map[string]string{sealedHeaderName: header, sealedEncName: enc[1:]}",
     "test": "TestAClientReadsThePoolJobsThatTheGatewayMade",
     "go": "go1.26"
   },
