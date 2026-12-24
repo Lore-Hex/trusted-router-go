@@ -250,14 +250,15 @@ func (r *sealedRuntime) exchange(ctx context.Context, method, path string, heade
 // in an error.
 var sealedCodes = []string{
 	"bad_request", "batch_creates_closed", "batch_deleted", "batch_expired", "batch_format_newer", "batch_format_old",
-	"batch_id_conflict", "batch_not_finished", "batch_state_invalid", "batch_too_large", "invalid_api_key", "not_found",
-	"pool_rule_refused", "pool_unavailable", "result_key_unusable", "sealed_header_required", "sealed_model_unavailable",
-	"sealed_pool_unavailable", "sealed_request_invalid", "sealed_request_rejected", "sealing_key_expired",
-	"sealing_key_lost", "sealing_key_unavailable", "sealing_key_unknown", "unsupported_endpoint",
+	"batch_id_conflict", "batch_not_finished", "batch_route_unavailable", "batch_state_invalid", "batch_too_large",
+	"invalid_api_key", "not_found", "pool_rule_refused", "pool_unavailable", "result_key_unusable", "sealed_header_required",
+	"sealed_model_unavailable", "sealed_pool_unavailable", "sealed_request_invalid", "sealed_request_rejected",
+	"sealing_key_expired", "sealing_key_lost", "sealing_key_unavailable", "sealing_key_unknown", "unsupported_endpoint",
 
-	"batch_unavailable", "control_plane_unavailable", "forbidden", "internal_error", "invalid_json", "invalid_request",
-	"rate_limit_exceeded", "request_body_too_large", "request_failed", "request_headers_too_large", "request_read_failed",
-	"service_unavailable", "unauthorized", "upstream_error", "upstream_timeout",
+	"auth_cached_reject", "auth_rate_limited", "batch_unavailable", "control_plane_unavailable", "forbidden",
+	"insufficient_scope", "internal_error", "invalid_json", "invalid_request", "rate_limit_exceeded",
+	"request_body_too_large", "request_failed", "request_headers_too_large", "request_read_failed", "service_unavailable",
+	"unauthorized", "upstream_error", "upstream_timeout",
 }
 
 const sealedUnknownCode = "unknown_code"

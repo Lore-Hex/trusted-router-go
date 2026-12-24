@@ -1213,9 +1213,9 @@ func TestTheCodesAndStatusesThatAnErrorCanName(t *testing.T) {
 		batch_id_conflict batch_not_finished batch_state_invalid batch_too_large invalid_api_key not_found
 		pool_rule_refused pool_unavailable result_key_unusable sealed_header_required sealed_model_unavailable
 		sealed_pool_unavailable sealed_request_invalid sealed_request_rejected sealing_key_expired
-		sealing_key_lost sealing_key_unavailable sealing_key_unknown unsupported_endpoint
+		sealing_key_lost sealing_key_unavailable sealing_key_unknown unsupported_endpoint batch_route_unavailable
 
-		batch_unavailable control_plane_unavailable forbidden internal_error invalid_json invalid_request
+		auth_cached_reject auth_rate_limited insufficient_scope batch_unavailable control_plane_unavailable forbidden internal_error invalid_json invalid_request
 		rate_limit_exceeded request_body_too_large request_failed request_headers_too_large request_read_failed
 		service_unavailable unauthorized upstream_error upstream_timeout`)
 	for _, code := range codes {
