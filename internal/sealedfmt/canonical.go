@@ -65,7 +65,7 @@ func newCanonical(label string, room int) *canonical {
 
 // length appends a field's 4-byte big-endian length.
 func (c *canonical) length(n int) {
-	if n < 0 || n > math.MaxUint32 {
+	if n < 0 || uint64(n) > math.MaxUint32 {
 		c.bad = true
 		return
 	}
