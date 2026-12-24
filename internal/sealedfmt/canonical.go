@@ -11,10 +11,10 @@ import (
 )
 
 // The canonical structures of step 3, whole (design, Appendix C), and the key
-// id of Appendix A. Everything that an HPKE context, a signature or the batch
-// id of a sealed batch is bound to is built in this file and nowhere else, so
-// that the bytes can be compared with the appendix in one place. The encoding
-// is step 1's (Appendix A of sealed-batches.md):
+// id and the document binding of Appendix A. Everything that an HPKE context,
+// a signature or the batch id of a sealed batch is bound to is built in this
+// file and nowhere else, so that the bytes can be compared with the appendix
+// in one place. The encoding is step 1's (Appendix A of sealed-batches.md):
 //
 //	canonical(label, f1, f2, ...) = ASCII(label) || 0x00 || F(f1) || F(f2) || ...
 //	F(x) = u32be(len(x)) || x
@@ -47,6 +47,7 @@ const (
 	labelAnswerSig      = "trustedrouter-sealed-v1/batch-answer-sig"
 	labelFinal          = "trustedrouter-sealed-v1/batch-final"
 	labelKeyID          = "trustedrouter-sealed-v1/key-id"
+	labelDocument       = "trustedrouter-sealed-v1/sealing-key-document"
 )
 
 // canonical builds one structure. The first error sticks and encoded reports
@@ -330,4 +331,17 @@ func KeyID(suiteName string, publicKey []byte) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16]), nil
+}
+
+// DocumentBinding is Appendix A's binding of a sealing-key document: the
+// SHA-256 of canonical(sealing-key-document, the document's exact bytes). The
+// attestation token that vouches for a document holds it as its one nonce.
+func DocumentBinding(document []byte) ([HashSize]byte, error) {
+	raw, err := newCanonical(labelDocument, 4+len(document)).
+		bytes(document).
+		encoded()
+	if err != nil {
+		return [HashSize]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
 }
