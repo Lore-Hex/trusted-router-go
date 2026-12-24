@@ -42,7 +42,7 @@ root, timestamp, snapshot and targets. Each is the least that a later refresh
 takes, however the earlier one ended. For the targets that is the version of
 `targets.json`, also one that a verified snapshot named where the file itself
 could not be had. The versions of delegated roles are not remembered, and a
-timestamp or a snapshot that had already expired when it was fetched adds
+timestamp or a snapshot that had already expired when the refresh began adds
 nothing. Only a role whose keys or threshold a new version of the root changes
 starts anew, and with the timestamp's the snapshot too, which is how the
 framework recovers from a lost key.
