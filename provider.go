@@ -33,6 +33,11 @@ func ZDRProvider() ProviderPreferences {
 	return ProviderPreferences{MinPrivacy: "zdr", DataCollection: "deny"}
 }
 
+// VerifiedProvider requires verified inference and disallows data collection.
+func VerifiedProvider() ProviderPreferences {
+	return ProviderPreferences{MinPrivacy: "verified", DataCollection: "deny"}
+}
+
 // ConfidentialProvider requires provider-side confidential compute and E2EE.
 func ConfidentialProvider() ProviderPreferences {
 	return ProviderPreferences{MinPrivacy: "confidential", DataCollection: "deny"}
