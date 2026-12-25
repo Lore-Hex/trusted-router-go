@@ -348,8 +348,8 @@ const (
 	// SealedOutcomeUnchecked: the gateway said a request was not valid, and
 	// its answer could not be checked.
 	SealedOutcomeUnchecked = "unchecked"
-	// SealedOutcomeNotTaken: the gateway does not take sealed batches yet;
-	// it answered the create's seal block as an unknown field.
+	// SealedOutcomeNotTaken: the gateway does not take sealed batches from
+	// this account; it answered the create's seal block as an unknown field.
 	SealedOutcomeNotTaken = "not_taken"
 	// SealedOutcomeGone reports HTTP 410 on create. See Reason for the code.
 	SealedOutcomeGone = "gone"
