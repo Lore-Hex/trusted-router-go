@@ -531,17 +531,16 @@ answer for every request:
   Each of these gets the error `batch_item_not_run`. A request that was never
   matched is not charged. In rare cases a request ran and was charged, and its
   answer was lost: a charge can then be given back (below).
-- `failed`: the gateway recorded a refusal, and every request gets the same
-  error. `Create` checks neither your credit nor your key's spend limits. With
-  too little credit for the hold (below), the error is
-  `pool_insufficient_balance`. With a hold above what is left of the key's total
-  limit, it is `key_limit_exceeded`. When Pool cannot hold orders against the
-  key's limits right now, it is `pool_key_capped`. If the gateway first records
-  that the time to place the order is over (one hour from the create, or
-  `FinishWithin` if that is shorter), the job ends as `expired`. A hold above
-  what is left of a daily, weekly or monthly limit usually ends it that way too,
-  even if it is above the total limit as well, and then no error names a limit.
-  None of this costs anything.
+- `failed`: the gateway recorded a refusal, and every request gets the code of
+  that refusal: `pool_insufficient_balance` if it was for too little credit,
+  `key_window_limit_exceeded` if it was for a daily, weekly or monthly limit of
+  the key, `key_limit_exceeded` if it was for the key's total limit, and
+  `pool_key_capped` if Pool could not hold orders against the key's limits at
+  that time. `Create` checks none of these. The daily, weekly and monthly limits
+  are checked before the total one, so you get their code even if the hold
+  (below) is above what is left of both. If the gateway first records that the
+  time to place the order is over (one hour from the create, or `FinishWithin`
+  if that is shorter), the job ends as `expired`. None of this costs anything.
 
 An order runs for at most `FinishWithin` and 25 hours, counted from the create.
 The summary normally comes right after the order's end, and later if the gateway

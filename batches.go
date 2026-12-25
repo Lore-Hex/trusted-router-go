@@ -473,11 +473,10 @@ func (e *SealedBatchError) Unwrap() error {
 //
 // With req.Pool the batch is an order in the Pool. Create checks neither the
 // credit for it nor the key's spend limits. If the gateway records a refusal
-// (for too little credit, say, or for the key's total limit), the job ends as
+// (for too little credit, say, or for one of the key's limits), the job ends as
 // failed. If it first records that the time to place the order is over (one
 // hour from the create, or FinishWithin if that is shorter), the job ends as
-// expired. A daily, weekly or monthly limit usually ends it that way too, and
-// then no error names a limit. None of this costs anything.
+// expired. None of this costs anything.
 func (b *Batches) Create(ctx context.Context, req SealedBatchRequest) (*SealedBatchJob, error) {
 	return sealedCreate(ctx, b, req)
 }
