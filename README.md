@@ -9,7 +9,7 @@ The package also exposes the same stable routing/privacy aliases and five
 atomic orchestration builders as the other official SDKs: Synth, Advisor,
 Selector, MapReduce, and Subagent.
 
-Requires Go 1.23 or later; sealed batches need Go 1.26 or later, and creating one also needs the module `github.com/Lore-Hex/trusted-router-go/sealed` (see [Managed encrypted batches](#managed-encrypted-batches-preview)). Raw AMD hardware verification uses Google's go-sev-guest library.
+Requires Go 1.23 or later; sealed batches need Go 1.26 or later, and creating one also needs the module `github.com/Lore-Hex/trusted-router-go/sealed` (see [Managed encrypted batches](#managed-encrypted-batches)). Raw AMD hardware verification uses Google's go-sev-guest library.
 
 - Repository: https://github.com/Lore-Hex/trusted-router-go
 - Homepage: https://trustedrouter.com
@@ -306,9 +306,9 @@ answers that fetch. When verifying a compact receipt, retry the fetch until
 SHA-256 of the returned bytes matches the receipt's `att_sha256` claim, then
 pass those unchanged bytes to `VerifyReceipt`.
 
-## Managed encrypted batches (preview)
+## Managed encrypted batches
 
-This preview covers the gateway's four batch endpoints: `/v1/chat/completions`,
+Encrypted batches cover the gateway's four batch endpoints: `/v1/chat/completions`,
 `/v1/responses`, `/v1/messages` and `/v1/embeddings`. The first three also take
 [sealed Pool orders](#sealed-pool-orders). For now the gateway refuses a sealed
 create for an orchestration model, such as Fusion. An item whose body asks for
@@ -438,7 +438,7 @@ request order. The read window is 28 days, or 25 for a Pool order, and starts at
 returns `410 batch_expired` while the summary is present. Once the summary is
 gone, neither status nor results are guaranteed. Each stored object becomes
 eligible for removal 30 days after its own write. Removal time can vary. The
-preview serves complete results only and has no owner deletion operation.
+gateway serves complete results only and has no owner deletion operation.
 
 **If you receive `410 sealing_key_lost`**, keep the job file and any saved
 body private. As the owner, contact support with the batch ID to request

@@ -270,15 +270,15 @@ mutate a request after the SDK's final header scrub.
 | `policy_from_trust_release` | `PolicyFromTrustRelease` | Same defaults; Go takes an options struct. |
 | `verify_gateway_attestation` | `VerifyGatewayAttestation` | Same JWT/JWKS/claim verification. |
 
-## Python `batches.py` (sealed batches, a preview)
+## Python `batches.py` (sealed batches)
 
-This preview covers managed encrypted batches for the gateway's four batch
+Both clients cover managed encrypted batches for the gateway's four batch
 endpoints, and sealed Pool orders on all of them but `/v1/embeddings`. Finished
 results are readable for 28 days from `ended_at`, or 25 for a Pool order. Partial
 reads and deletion methods remain in the SDKs for compatibility and are
-unavailable in this preview. The job file uses the shared test vectors, and both
-clients read two Pool jobs that the gateway's own code made. Cross-SDK checks are
-still pending.
+unavailable. The job file uses the shared test vectors, and both clients read two
+Pool jobs that the gateway's own code made. At the live gateway, each of the two
+has read a finished batch that the other one created, from its job file.
 
 The six checks of the sealing key and the final decision to seal follow the
 Python client. Every case of the shared vectors ends in both with the same step

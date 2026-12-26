@@ -1,8 +1,8 @@
 package trustedrouter
 
-// batches.go is the BATCH API: sealed batches by default, unsealed on request
-// (a preview). The types and the calls are the same with every Go; sealing
-// needs Go 1.26's crypto/hpke, so the sealed calls are carried out in
+// batches.go is the BATCH API: sealed batches by default, unsealed on request.
+// The types and the calls are the same with every Go; sealing needs Go 1.26's
+// crypto/hpke, so the sealed calls are carried out in
 // batches_sealed.go, which only Go 1.26 and later build, and a build with an
 // older Go refuses them with ErrSealedBatchesUnavailable
 // (batches_unavailable.go). The unsealed calls are plain HTTP and work with
@@ -54,10 +54,9 @@ const (
 // Unsealed batches (Batches.CreateUnsealed) work with every Go.
 var ErrSealedBatchesUnavailable = errors.New("trustedrouter: sealed batches need Go 1.26 or later (crypto/hpke); this build cannot seal or open them. CreateUnsealed makes an unsealed batch")
 
-// Batches is the batch API: sealed by default (a preview), unsealed with
-// CreateUnsealed. The preview covers the gateway's four batch endpoints, and
-// sealed Pool orders (SealedBatchRequest.Pool) on all of them but
-// /v1/embeddings.
+// Batches is the batch API: sealed by default, unsealed with CreateUnsealed.
+// Sealed batches cover the gateway's four batch endpoints, and sealed Pool
+// orders (SealedBatchRequest.Pool) all of them but /v1/embeddings.
 //
 // A sealed batch is encrypted on this machine, request by request, to the
 // gateway's sealing key. The checks that Create makes before it seals establish
@@ -306,7 +305,7 @@ type SealedBatchResult struct {
 	Run string
 	// Plaintext is the answer as it opened.
 	Plaintext []byte
-	// Partial is retained for compatibility. The preview serves whole jobs only.
+	// Partial is retained for compatibility. The gateway serves whole jobs only.
 	Partial bool
 }
 
@@ -349,8 +348,8 @@ const (
 	// SealedOutcomeUnchecked: the gateway said a request was not valid, and
 	// its answer could not be checked.
 	SealedOutcomeUnchecked = "unchecked"
-	// SealedOutcomeNotTaken: the gateway does not take sealed batches yet;
-	// it answered the create's seal block as an unknown field.
+	// SealedOutcomeNotTaken: the gateway does not take sealed batches from
+	// this account; it answered the create's seal block as an unknown field.
 	SealedOutcomeNotTaken = "not_taken"
 	// SealedOutcomeGone reports HTTP 410 on create. See Reason for the code.
 	SealedOutcomeGone = "gone"
@@ -530,13 +529,13 @@ func (j *SealedBatchJob) Results(ctx context.Context, opts *SealedReadOptions) i
 	return sealedResults(ctx, j, opts, false)
 }
 
-// PartialResults is retained for compatibility. The preview serves only
+// PartialResults is retained for compatibility. The gateway serves only
 // complete results.
 func (j *SealedBatchJob) PartialResults(ctx context.Context, opts *SealedReadOptions) iter.Seq2[SealedBatchResult, error] {
 	return sealedResults(ctx, j, opts, true)
 }
 
-// Delete is retained for compatibility. Owner deletion is unavailable in the preview.
+// Delete is retained for compatibility. Owner deletion is unavailable.
 func (j *SealedBatchJob) Delete(ctx context.Context, opts *SealedReadOptions) error {
 	return sealedDelete(ctx, j, opts)
 }
