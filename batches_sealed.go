@@ -1254,11 +1254,11 @@ func (r *sealedRuntime) send(ctx context.Context, path string, job jobFile, body
 func notTaken(path string, firstSending bool) error {
 	if firstSending {
 		return createError(SealedOutcomeNotTaken, "sealed_batches_not_taken",
-			"the gateway does not take sealed batches yet: it answered the create's seal block as an unknown field. Nothing was created; the job file and the stored body it wrote are harmless and can be removed.",
+			"the gateway does not take sealed batches from this account: it answered the create's seal block as an unknown field. Nothing was created; the job file and the stored body it wrote are harmless and can be removed.",
 			path, http.StatusBadRequest, nil)
 	}
 	return createError(SealedOutcomeUncertain, "sealed_batches_not_taken",
-		"an instance of the gateway answered the create's seal block as an unknown field: it does not take sealed batches yet. This body was sent before without an answer that settled it, so another instance may have taken it. "+sealedMayExist,
+		"an instance of the gateway answered the create's seal block as an unknown field: it does not take sealed batches from this account. This body was sent before without an answer that settled it, so another instance may have taken it. "+sealedMayExist,
 		path, http.StatusBadRequest, nil)
 }
 

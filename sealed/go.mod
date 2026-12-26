@@ -3,7 +3,7 @@ module github.com/Lore-Hex/trusted-router-go/sealed
 go 1.26.0
 
 require (
-	github.com/Lore-Hex/trusted-router-go v0.9.0
+	github.com/Lore-Hex/trusted-router-go v0.9.1
 	github.com/sigstore/protobuf-specs v0.5.1
 	github.com/sigstore/sigstore v1.10.8
 	github.com/sigstore/sigstore-go v1.2.1

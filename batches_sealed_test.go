@@ -250,7 +250,7 @@ func TestTodayTheGatewayDoesNotTakeSealedBatches(t *testing.T) {
 	if e.Kind != SealedErrorCreate || e.Outcome != SealedOutcomeNotTaken || e.StatusCode != 400 || e.JobFile != path {
 		t.Fatalf("%+v", e)
 	}
-	if !strings.Contains(e.Error(), "does not take sealed batches yet") || !strings.Contains(e.Error(), "can be removed") {
+	if !strings.Contains(e.Error(), "does not take sealed batches from this account") || !strings.Contains(e.Error(), "can be removed") {
 		t.Errorf("the message says %q", e.Error())
 	}
 	if readJob(t, path).State != SealedStateSealed || !fileExists(bodyPathOf(path)) || len(w.s.posts()) != 1 {
