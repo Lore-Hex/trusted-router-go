@@ -362,19 +362,20 @@ is protected, in its `sealed` field:
   provider as a file to get the provider's batch price. Never set on a sealed
   batch.
 
-**Each sealed request goes to a confidential provider.** It runs the model on
-verified hardware and keeps nothing. The
+**By default, each sealed request goes to a confidential provider.** It runs the
+model on verified hardware and keeps nothing. The
 [model list](https://trustedrouter.com/models?filter=confidential) shows which
 models have one. If none of them can run a request's model, that request's answer
 is an error, and nothing is charged for it. For now, Privatemode gets no sealed
 request, and NEAR AI gets none for GLM 5.3 Flash.
 
 To allow other providers, set `provider.min_privacy` in the request's body:
-`"provider": map[string]any{"min_privacy": "zdr"}` allows any that keeps nothing,
-and `"open"` in its place allows any at all. A provider that is not confidential
-sees that request and its answer, and TrustedRouter may be able to see them
-through its account with that provider. An embeddings request may set no other
-provider preference, and a sealed Pool order takes none.
+`"provider": map[string]any{"min_privacy": "zdr"}` allows any that keeps
+nothing, and `"open"` in its place allows any at all. If a request goes to a
+provider that is not confidential, that provider sees the request and its
+answer, and TrustedRouter may be able to see them through its account with
+that provider. An embeddings request may set no other provider preference, and
+a sealed Pool order takes none.
 
 ```go
 job, err := client.Batches().Create(ctx, trustedrouter.SealedBatchRequest{
@@ -392,25 +393,26 @@ if errors.As(err, &sealedErr) {
 	// was sealed: Step and Reason name the check of the sealing key.
 	fmt.Println(sealedErr.Kind, sealedErr.Outcome, sealedErr.Message)
 } else if err == nil {
-	// job.Wait(ctx, 26*time.Hour) reads the job until it has ended.
-	status, err := job.Refresh(ctx, nil)
-	if err == nil && status.Ended {
-		for result, err := range job.Results(ctx, nil) {
-			if err != nil {
-				panic(err)
-			}
-			fmt.Println(result.CustomID, string(result.Response))
+	// Up to 25 hours for the job, and time to poll.
+	if _, err := job.Wait(ctx, 26*time.Hour); err != nil {
+		panic(err)
+	}
+	for result, err := range job.Results(ctx, nil) {
+		if err != nil {
+			panic(err)
 		}
+		fmt.Println(result.CustomID, string(result.Response), string(result.Error))
 	}
 }
 ```
 
 **The job file is the job.** `Create` writes it, and the sealed body beside it
-(`orders-2026-12.sealed.body`), before it sends the batch (only the sealing key
-and the evidence for it are fetched earlier); `Batches.Open` loads
-it later, in any process, without the network. It holds the result key's
-private seed in the clear: whoever has the file can read the answers, and
-without it nobody can. The SDK never prints the seed and never puts it into an
+(`orders-2026-12.sealed.body`), before it sends the batch (only the sealing
+key and the evidence for it are fetched earlier); `Batches.Open` loads it
+later, in any process, without the network. It holds the result key's private
+seed in the clear: whoever has the file can read the answers, and without it
+nobody can. It also lists your custom ids in plain text, unless you set
+`OmitCustomIDs`. The SDK never prints the seed and never puts it into an
 error. On Linux and macOS both files are readable by their owner only (mode
 0600); Windows does not keep that mode, so there keep them in a folder only
 you can read. A result key kept elsewhere, such as a hardware key, can be
