@@ -263,7 +263,8 @@ func TestAfterALostAnswerAnUnknownFieldAnswerSaysTheBatchMayExist(t *testing.T) 
 	path := w.path("l.sealed.json")
 	w.s.queue(&w.s.creates, noAnswer, answerUnknownFieldSeal)
 	_, err := w.create(path)
-	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain || !strings.Contains(e.Error(), "may have taken it") {
+	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain ||
+		!strings.Contains(e.Error(), "does not take sealed batches from this account") || !strings.Contains(e.Error(), "may have taken it") {
 		t.Fatalf("%+v", e)
 	}
 	if posts := w.s.posts(); len(posts) != 2 || !bytes.Equal(posts[0], posts[1]) {

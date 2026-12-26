@@ -3,8 +3,9 @@
 ## 0.9.1
 
 - Encrypted (sealed) batches and sealed Pool orders are no longer a preview.
-- The error for a create that the gateway does not take (`SealedOutcomeNotTaken`)
-  says that it takes no sealed batches "from this account". It said "yet".
+- The errors for a create that the gateway does not take (`Reason`
+  `sealed_batches_not_taken`) say that it takes no sealed batches "from this
+  account". They said "yet".
 - The README says which code a sealed Pool order gets that is refused for a daily,
   weekly or monthly limit of the key: `key_window_limit_exceeded`.
 
