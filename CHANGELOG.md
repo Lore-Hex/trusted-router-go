@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2
+
+- The README calls sealed batches and sealed Pool orders end-to-end encrypted. In a
+  sealed batch created from 2026-12-27T00:00:00Z on, a request goes to a confidential
+  provider unless its body names a lower privacy level; the README says how. The
+  gateway does this, so it holds for every version of this SDK.
+- The README's example of a sealed batch names a model that has a confidential
+  provider.
+
 ## 0.9.1
 
 - Encrypted (sealed) batches and sealed Pool orders are no longer a preview.
