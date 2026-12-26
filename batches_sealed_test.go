@@ -250,7 +250,7 @@ func TestTodayTheGatewayDoesNotTakeSealedBatches(t *testing.T) {
 	if e.Kind != SealedErrorCreate || e.Outcome != SealedOutcomeNotTaken || e.StatusCode != 400 || e.JobFile != path {
 		t.Fatalf("%+v", e)
 	}
-	if !strings.Contains(e.Error(), "does not take sealed batches yet") || !strings.Contains(e.Error(), "can be removed") {
+	if !strings.Contains(e.Error(), "does not take sealed batches from this account") || !strings.Contains(e.Error(), "can be removed") {
 		t.Errorf("the message says %q", e.Error())
 	}
 	if readJob(t, path).State != SealedStateSealed || !fileExists(bodyPathOf(path)) || len(w.s.posts()) != 1 {
@@ -263,7 +263,8 @@ func TestAfterALostAnswerAnUnknownFieldAnswerSaysTheBatchMayExist(t *testing.T) 
 	path := w.path("l.sealed.json")
 	w.s.queue(&w.s.creates, noAnswer, answerUnknownFieldSeal)
 	_, err := w.create(path)
-	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain || !strings.Contains(e.Error(), "may have taken it") {
+	if e := asSealedError(t, err); e.Outcome != SealedOutcomeUncertain ||
+		!strings.Contains(e.Error(), "does not take sealed batches from this account") || !strings.Contains(e.Error(), "may have taken it") {
 		t.Fatalf("%+v", e)
 	}
 	if posts := w.s.posts(); len(posts) != 2 || !bytes.Equal(posts[0], posts[1]) {
