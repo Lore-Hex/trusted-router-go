@@ -38,8 +38,9 @@ type Options struct {
 	HTTPClient *http.Client
 	// Timeout configures the default per-attempt request timeout. Nil uses
 	// DefaultAnswerTimeout for Messages and Responses, which wait for a whole
-	// answer, DefaultFusionTimeout for Fusion, and DefaultRequestTimeout for
-	// every other call. A pointer to 0 disables SDK timeouts by default.
+	// answer, and DefaultRequestTimeout for every other call. A pointer to 0
+	// disables SDK timeouts by default. Fusion looks only at the timeout of the
+	// call and defaults to DefaultFusionTimeout.
 	// Non-streaming calls apply this timeout to each retry attempt, not to the
 	// whole operation. Streaming calls apply it to opening response headers and,
 	// after open, to the idle gap between chunks rather than total stream time.

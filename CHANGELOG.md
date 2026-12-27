@@ -6,7 +6,8 @@
   two minutes, though the gateway allows an answer an hour, and nothing of it arrives
   before it is complete. The limit is for each attempt. An `Options.Timeout` or
   `CallOptions.Timeout` that you give counts as before, and so does the `Timeout` of
-  an `HTTPClient` that you pass in. Every other call keeps its limit;
+  an `HTTPClient` that you pass in, for the calls that go over it: with a
+  `GatewayPolicy`, inference never did. Every other call keeps its limit;
   `ChatCompletions` and `Fusion` read a stream, so a long answer never needed more
   there. The new `DefaultAnswerTimeout` is the hour.
 
