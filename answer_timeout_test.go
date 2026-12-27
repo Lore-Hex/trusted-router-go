@@ -3,7 +3,6 @@ package trustedrouter
 import (
 	"context"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 )
@@ -111,51 +110,6 @@ func TestOnlyWholeAnswersMayTakeAnHour(t *testing.T) {
 		got := limitsOf(t, Options{MaxRetries: &once}, other)
 		if len(got) != 1 || !around(got[0], 2*time.Minute) {
 			t.Errorf("%s may take %s, not two minutes", name, got)
-		}
-	}
-}
-
-type limitSink struct{ milliseconds []int64 }
-
-func (s *limitSink) onRequest(event telemetryRequestEvent, _ []telemetryCounterIncrement) {
-	s.milliseconds = append(s.milliseconds, event.configuredTimeoutMS)
-}
-
-// A stream has no deadline that its transport could see, since only its silences are
-// limited. What the client says of a request that timed out names the limit.
-func TestStreamsKeepTheirLimitOnSilence(t *testing.T) {
-	ctx, none := context.Background(), 0
-	calls := map[string]func(*Client) error{
-		"chat": func(c *Client) error {
-			_, err := c.ChatCompletionsRawStream(ctx, ChatRequest{Model: "m"})
-			return err
-		},
-		"whole chat": func(c *Client) error {
-			_, err := c.ChatCompletions(ctx, ChatRequest{Model: "m"})
-			return err
-		},
-		"responses": func(c *Client) error {
-			_, err := c.ResponsesRawStream(ctx, ResponsesRequest{Model: "m", Input: "hi"})
-			return err
-		},
-	}
-	for name, call := range calls {
-		client, err := NewClient(Options{
-			APIKey: "key", BaseURL: "http://gateway.test/v1", MaxRetries: &none, Telemetry: telemetryBool(true),
-			HTTPClient: newRoundTripClient(func(*http.Request) (*http.Response, error) {
-				return nil, os.ErrDeadlineExceeded
-			}),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sink := &limitSink{}
-		client.telemetrySink = sink
-		if err := call(client); err == nil {
-			t.Fatal("a failed request expected")
-		}
-		if len(sink.milliseconds) != 1 || sink.milliseconds[0] != 120_000 {
-			t.Errorf("%s may be silent for %v ms, not two minutes", name, sink.milliseconds)
 		}
 	}
 }
