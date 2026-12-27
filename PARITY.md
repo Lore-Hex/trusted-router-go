@@ -193,6 +193,7 @@ mutate a request after the SDK's final header scrub.
 | `DEFAULT_STATUS_URL` | `DefaultStatusURL` | Same value. |
 | `DEFAULT_REQUEST_TIMEOUT_SECONDS` | `DefaultRequestTimeout` | Go uses `time.Duration`. |
 | `DEFAULT_FUSION_TIMEOUT_SECONDS` | `DefaultFusionTimeout` | Go uses `time.Duration`. |
+| `DEFAULT_ANSWER_TIMEOUT_SECONDS` | `DefaultAnswerTimeout` | Go uses `time.Duration`. For `Messages` and `Responses`. |
 | `AUTO_MODEL` | `AutoModel` | Same value. |
 | `FAST_MODEL` | `FastModel` | Same value. |
 | `FUSION_MODEL` | `FusionModel` | Same value. |

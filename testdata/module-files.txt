@@ -10,6 +10,8 @@ README.md
 SECURITY.md
 account.go
 alias_failover_test.go
+answer_timeout_clock_test.go
+answer_timeout_test.go
 attestation.go
 attestation_property_test.go
 attestation_test.go

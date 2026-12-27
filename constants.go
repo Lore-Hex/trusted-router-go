@@ -32,6 +32,11 @@ const DefaultRequestTimeout = 120 * time.Second
 // DefaultFusionTimeout is the default timeout for Fusion requests.
 const DefaultFusionTimeout = 600 * time.Second
 
+// DefaultAnswerTimeout is the default timeout of the calls that wait for a whole
+// answer: Messages and Responses. The gateway allows an answer an hour, and
+// nothing arrives before it is complete.
+const DefaultAnswerTimeout = 3600 * time.Second
+
 // AutoModel is the default automatic TrustedRouter model selector.
 const AutoModel = "trustedrouter/auto"
 

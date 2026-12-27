@@ -120,7 +120,7 @@ func (r ResponseInputTokens) MarshalJSON() ([]byte, error) {
 func (c *Client) Responses(ctx context.Context, req ResponsesRequest) (*ResponseObject, error) {
 	var out ResponseObject
 	callOpts := responsesCallOptions(req, true)
-	callOpts = ensureIdempotencyKey(callOpts)
+	callOpts = c.answerCallOptions(ensureIdempotencyKey(callOpts))
 	if err := c.Request(ctx, http.MethodPost, "/responses", buildResponsesBody(req, false), &out, &callOpts); err != nil {
 		return nil, err
 	}

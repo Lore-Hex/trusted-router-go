@@ -11,6 +11,7 @@ func TestParityCompileReference(t *testing.T) {
 		DefaultStatusURL,
 		DefaultRequestTimeout,
 		DefaultFusionTimeout,
+		DefaultAnswerTimeout,
 		AutoModel,
 		FastModel,
 		FusionModel,

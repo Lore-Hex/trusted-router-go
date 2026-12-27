@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.3
+
+- `Messages` and `Responses` wait up to an hour for their answer. They gave up after
+  two minutes, though the gateway allows an answer an hour, and nothing of it arrives
+  before it is complete. The limit is for each attempt. An `Options.Timeout` or
+  `CallOptions.Timeout` that you give counts as before, and so does the `Timeout` of
+  an `HTTPClient` that you pass in, for the calls that go over it: with a
+  `GatewayPolicy`, inference never did. Every other call keeps its limit;
+  `ChatCompletions` and `Fusion` read a stream, so a long answer never needed more
+  there. The new `DefaultAnswerTimeout` is the hour.
+
 ## 0.9.2
 
 - The README calls sealed batches and sealed Pool orders end-to-end encrypted. In a
