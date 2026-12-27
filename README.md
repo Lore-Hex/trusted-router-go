@@ -407,16 +407,20 @@ if errors.As(err, &sealedErr) {
 ```
 
 **The job file is the job.** `Create` writes it, and the sealed body beside it
-(`orders-2026-12.sealed.body`), before it sends the batch (only the sealing
-key and the evidence for it are fetched earlier); `Batches.Open` loads it
-later, in any process, without the network. It holds the result key's private
-seed in the clear: whoever has the file can read the answers, and without it
-nobody can. It also lists your custom ids in plain text, unless you set
-`OmitCustomIDs`. The SDK never prints the seed and never puts it into an
-error. On Linux and macOS both files are readable by their owner only (mode
-0600); Windows does not keep that mode, so there keep them in a folder only
-you can read. A result key kept elsewhere, such as a hardware key, can be
-given with `NewExternalResultKey`; the job file then names it instead.
+(`orders-2026-12.sealed.body`), before it sends the batch (only the sealing key
+and the evidence for it are fetched earlier); `Batches.Open` loads it later, in
+any process, without the network. It holds the result key's private seed in the
+clear: whoever has the file can read the answers, and without it nobody can. It
+also lists your custom ids in plain text, unless you set `OmitCustomIDs`. The
+SDK never prints the seed and never puts it into an error. On Linux and macOS
+both files are readable by their owner only (mode 0600); Windows does not keep
+that mode, so there keep them in a folder only you can read. If a process ends
+while it writes or changes them, or a temporary file cannot be removed, one can
+stay beside the two. `.orders-2026-12.sealed.json.<hex>.tmp` can hold all that
+the job file holds, the seed too: when you remove a job file to be rid of its
+seed, look for such a file as well. A result key kept elsewhere, such as a
+hardware key, can be given with `NewExternalResultKey`; the job file then names
+it instead.
 
 A create whose outcome is not known is sent again from the stored body, byte
 for byte; the SDK never seals the same requests a second time by itself.
