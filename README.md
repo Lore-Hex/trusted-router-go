@@ -156,12 +156,18 @@ if errors.As(err, &trErr) {
 
 ## Timeouts
 
-`Options.Timeout` defaults to `DefaultRequestTimeout` per attempt. Set a
-pointer to `0` to disable SDK timeouts. `CallOptions.Timeout` overrides a
+`Options.Timeout` defaults to `DefaultRequestTimeout` (two minutes) per attempt.
+Set a pointer to `0` to disable SDK timeouts. `CallOptions.Timeout` overrides a
 single call. Non-streaming retries get a fresh per-attempt timeout. Streaming
 calls use the timeout to open response headers, then as the idle gap between
 chunks, not as a total stream lifetime. `Fusion` defaults to
 `DefaultFusionTimeout` unless you override it.
+
+`Messages` and `Responses` are not streamed: nothing arrives before the answer is
+complete, and the gateway allows an answer an hour. So without a timeout of yours
+they may take `DefaultAnswerTimeout`, one hour per attempt. `ChatCompletions` and
+`Fusion` read a stream for you, so a long answer needs no longer timeout there. A
+`Timeout` on an `HTTPClient` that you pass in ends any call, whatever the SDK allows.
 
 ## Domain Failover
 

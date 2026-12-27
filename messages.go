@@ -145,10 +145,11 @@ func (u MessagesUsage) MarshalJSON() ([]byte, error) {
 	}, u.Extra)
 }
 
-// Messages sends an Anthropic-compatible /messages request.
+// Messages sends an Anthropic-compatible /messages request. It is not streamed, so
+// it may take DefaultAnswerTimeout unless the call or the client has a timeout.
 func (c *Client) Messages(ctx context.Context, req MessagesRequest) (*MessageResponse, error) {
 	var out MessageResponse
-	callOpts := ensureIdempotencyKey(req.CallOptions)
+	callOpts := c.answerCallOptions(ensureIdempotencyKey(req.CallOptions))
 	if err := c.Request(ctx, http.MethodPost, "/messages", buildMessagesBody(req), &out, &callOpts); err != nil {
 		return nil, err
 	}

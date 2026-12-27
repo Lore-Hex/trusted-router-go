@@ -37,7 +37,9 @@ type Options struct {
 	// responsibility.
 	HTTPClient *http.Client
 	// Timeout configures the default per-attempt request timeout. Nil uses
-	// DefaultRequestTimeout. A pointer to 0 disables SDK timeouts by default.
+	// DefaultAnswerTimeout for Messages and Responses, which wait for a whole
+	// answer, DefaultFusionTimeout for Fusion, and DefaultRequestTimeout for
+	// every other call. A pointer to 0 disables SDK timeouts by default.
 	// Non-streaming calls apply this timeout to each retry attempt, not to the
 	// whole operation. Streaming calls apply it to opening response headers and,
 	// after open, to the idle gap between chunks rather than total stream time.
@@ -104,6 +106,7 @@ type Client struct {
 	httpClient               *http.Client
 	credentialFreeHTTPClient *http.Client
 	timeout                  *time.Duration
+	timeoutSet               bool
 	headers                  map[string]string
 	workspaceID              string
 	maxRetries               int
@@ -185,6 +188,7 @@ func NewClient(opts Options) (*Client, error) {
 		httpClient:               httpClient,
 		credentialFreeHTTPClient: credentialFreeHTTPClient,
 		timeout:                  defaultTimeout,
+		timeoutSet:               opts.Timeout != nil,
 		headers:                  headers,
 		workspaceID:              opts.WorkspaceID,
 		maxRetries:               maxRetries,
@@ -282,6 +286,16 @@ func defaultTimeoutFromOptions(timeout *time.Duration) *time.Duration {
 	}
 	value := *timeout
 	return &value
+}
+
+// answerCallOptions gives a call that waits for a whole answer the time that an
+// answer may take, unless the call or the client has a timeout of its own.
+func (c *Client) answerCallOptions(opts CallOptions) CallOptions {
+	if opts.Timeout == nil && !c.timeoutSet {
+		timeout := DefaultAnswerTimeout
+		opts.Timeout = &timeout
+	}
+	return opts
 }
 
 func (c *Client) effectiveTimeout(opts *CallOptions) (time.Duration, bool) {
